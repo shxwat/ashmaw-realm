@@ -6,7 +6,7 @@ textures, no rig. Every mesh, texture, normal map and sprite is synthesised in
 code at boot. The whole repo is ~600 KB of source and two CDN imports.
 
 ```bash
-git clone https://github.com/mad-forge/ashmaw-realm && cd ashmaw-realm
+git clone https://github.com/shxwat/ashmaw-realm && cd ashmaw-realm
 python3 -m http.server 8000      # or: npx serve -p 8000
 open http://localhost:8000
 ```
