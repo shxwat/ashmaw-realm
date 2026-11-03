@@ -35,6 +35,7 @@ attribute float aSize;
 varying float vLife;
 varying float vSeed;
 varying float vTurb;
+varying float vNear;
 
 uniform float uTime;
 uniform vec3  uOrigin;
@@ -88,11 +89,21 @@ void main(){
   float grow = aSize * (0.35 + life * 2.6);
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = grow * (300.0 / max(-mv.z, 1.0)) * uActive;
+
+  /**
+   * Near-camera fade. The jet is additive point sprites, and a sprite's screen
+   * size goes as 1/depth — so when the chase cam sits behind the dragon, the
+   * parcels nearest the lens became screen-filling discs, hundreds of them
+   * stacked additively, and the whole frame clipped to flat white. Fading
+   * parcels out inside ~70 m and capping sprite size keeps the jet a jet.
+   */
+  vNear = smoothstep(14.0, 70.0, -mv.z);
+  gl_PointSize = min(grow * (300.0 / max(-mv.z, 1.0)), 180.0) * uActive;
 }`;
 
 const jetFrag = /* glsl */`
 precision highp float;
+varying float vNear;
 varying float vLife;
 varying float vSeed;
 varying float vTurb;
@@ -121,7 +132,7 @@ void main(){
   col *= (0.9 + heat * 2.7) * uEmberMood;
 
   // Alpha: opaque near the mouth, wispy at the tail.
-  float a = mask * uActive * mix(0.62, 0.14, smoothstep(0.35, 1.0, vLife));
+  float a = mask * uActive * vNear * mix(0.62, 0.14, smoothstep(0.35, 1.0, vLife));
   gl_FragColor = vec4(col, a);
 }`;
 
@@ -448,8 +459,19 @@ export class FireBreath {
       const spread = 60 + this.active * 40;
       this.impact.mesh.scale.setScalar(spread);
       this.impact.mat.uniforms.uActive.value = this.active;
-      this.impactLight.position.copy(hit).add(new THREE.Vector3(0, 14, 0));
-      this.impactLight.intensity = 900 * this.active;
+      // Hung higher and dimmer than before: at 14 m an inverse-square light of
+      // 900 put ~4.6 on the ground beneath it, which tonemaps to flat white.
+      this.impactLight.position.copy(hit).add(new THREE.Vector3(0, 26, 0));
+      this.impactLight.intensity = 700 * this.active;
+
+      // Leave the ground burning. Wildfire merges hits that land on a live
+      // site, so this lays a trail along the strafe rather than a pile.
+      this._igniteT = (this._igniteT ?? 0) - dt;
+      if (this.active > 0.5 && this._igniteT <= 0) {
+        this._igniteT = 0.18;
+        const jitter = new THREE.Vector3((Math.random() - 0.5) * 30, 0, (Math.random() - 0.5) * 30);
+        bus.emit(EV.IGNITE, { pos: hit.clone().add(jitter), radius: 24, strength: 1 });
+      }
     } else {
       this.impact.mesh.visible = false;
       this.impactLight.intensity = 0;
@@ -462,7 +484,7 @@ export class FireBreath {
 
     const mid = this.origin.clone().addScaledVector(this.dir, this.length * 0.45);
     this.jetLight.position.copy(mid);
-    this.jetLight.intensity = 1500 * this.active * flick;
+    this.jetLight.intensity = 950 * this.active * flick;
 
     // The global fire light every material samples.
     G.uFirePos.value.copy(hit ? hit.clone().add(new THREE.Vector3(0, 10, 0)) : mid);

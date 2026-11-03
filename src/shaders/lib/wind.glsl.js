@@ -13,6 +13,24 @@ ${AX_GLOBALS}
 #define AX_WIND_INCLUDED
 
 /**
+ * Outward shove from an expanding ring (xyz origin, w radius; w < 0 = off).
+ * A sharp leading band, then a damped rebound behind it so plants spring back
+ * past upright instead of just relaxing — that overshoot is what sells mass.
+ */
+vec3 blastPush(vec3 wp, vec4 wave, float width, float reach, float amp){
+  if (wave.w <= 0.0) return vec3(0.0);
+  vec2 d = wp.xz - wave.xz;
+  float r = length(d);
+  float x = (wave.w - r) / width;            // >0 once the front has passed
+  float front = exp(-x * x);
+  float wake = x > 0.0 ? -0.45 * sin(x * 1.6) * exp(-x * 0.55) : 0.0;
+  float fall = smoothstep(reach, reach * 0.12, wave.w);
+  vec2 dir = d / max(r, 1e-3);
+  float k = (front + wake) * fall * amp;
+  return vec3(dir.x * k, -abs(k) * 0.3, dir.y * k);
+}
+
+/**
  * @param worldPos  world-space position of the vertex
  * @param stiffness 0 = tip (max sway), 1 = root (locked)
  * @param freq      per-object frequency multiplier
@@ -38,7 +56,14 @@ vec3 windOffset(vec3 worldPos, float stiffness, float freq){
 
   // Bending shortens vertical reach slightly — keeps volume believable.
   float droop = -abs(sway) * 0.16;
-  return (lateral + flutter + vec3(0.0, droop, 0.0)) * flex * flex;
+
+  // Pressure waves: the eruption's blast and the dragon's roar. They ride the
+  // same flex² falloff and per-material amp as the sway, so roots stay planted,
+  // canopies heel right over and grass just shivers flat.
+  vec3 blast = blastPush(worldPos, uShockwave, 70.0, 1500.0, 9.0)
+             + blastPush(worldPos, uRoarWave,  45.0,  900.0, 5.5);
+
+  return (lateral + flutter + vec3(0.0, droop, 0.0) + blast) * flex * flex;
 }
 #endif
 `;

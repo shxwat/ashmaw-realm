@@ -11,6 +11,7 @@
  * so ambient light always agrees with what you can see.
  */
 import * as THREE from 'three';
+import { cloudNoise } from '../materials/CloudNoise.js';
 import { NOISE_GLSL } from '../shaders/lib/noise.glsl.js';
 
 const vert = /* glsl */`
@@ -43,6 +44,7 @@ uniform vec3  uEmberColor;
 uniform float uHaze;
 uniform vec2  uWindDir;
 uniform float uMoon;
+uniform sampler2D uCloudNoise;
 
 ${NOISE_GLSL}
 
@@ -51,8 +53,8 @@ float cloudDeck(vec3 d, float h, float scale, float speed, float oct){
   float t = h / max(d.y, 0.045);
   vec3 p = d * t;
   vec2 uv = p.xz * scale + uWindDir * uTime * speed;
-  float n = fbm(vec3(uv, uTime * 0.013), int(oct)) * 0.5 + 0.5;
-  n += 0.22 * (fbm(vec3(uv * 3.7, uTime * 0.05), 3) * 0.5 + 0.5);
+  float n = texture2D(uCloudNoise, uv * 0.25 + vec2(uTime * 0.0006, 0.0)).r;
+  n += 0.22 * texture2D(uCloudNoise, uv * 0.925 - vec2(0.0, uTime * 0.001)).r;
   return n;
 }
 
@@ -162,6 +164,7 @@ export class Sky {
       uHaze:         { value: 0.35 },
       uWindDir:      { value: new THREE.Vector2(0.8, 0.6) },
       uMoon:         { value: 0.0 },
+      uCloudNoise:   { value: cloudNoise() },
     };
 
     this.material = new THREE.ShaderMaterial({

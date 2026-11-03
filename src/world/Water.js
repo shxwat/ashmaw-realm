@@ -117,7 +117,7 @@ function makeWaterMaterial(materials, {
   };
   mat.customProgramCacheKey = () => 'water_v1';
 
-  return injectAmbient(mat, { ashAmount: 0.0, wetAmount: 0.0 });
+  return injectAmbient(mat, { ashAmount: 0.0, wetAmount: 0.0, microNormal: 0.0, grimeAmount: 0.0 });
 }
 
 export class Water {
@@ -223,7 +223,7 @@ export class Water {
       geo,
       new THREE.MeshBasicMaterial({
         map: materials.T.smoke, transparent: true, depthWrite: false,
-        blending: THREE.NormalBlending, opacity: 0.30, color: 0xdfeaf0, toneMapped: true,
+        blending: THREE.NormalBlending, opacity: 0.085, color: 0xb9c7ce, toneMapped: true,
       }),
       count,
     );

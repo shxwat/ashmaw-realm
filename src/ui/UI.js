@@ -86,6 +86,10 @@ export class UI {
     window.addEventListener('keydown', (e) => {
       // Don't steal keys while the walk controller has the pointer.
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // The HUD is built during boot, before "Enter the Realm" — without this,
+      // a key pressed on the title screen ran its command against a world whose
+      // frame loop hadn't started (Q played the whole Cataclysm unseen).
+      if (!app.started) return;
       switch (e.code) {
         case 'Digit1': case 'Digit2': case 'Digit3': case 'Digit4': case 'Digit5': {
           const i = Number(e.code.slice(-1)) - 1;
@@ -99,6 +103,9 @@ export class UI {
         case 'KeyT': app.action('takeoff'); break;
         case 'KeyR': app.action('roar'); break;
         case 'KeyE': app.action('erupt'); break;
+        case 'KeyQ': app.action('cataclysm'); break;
+        case 'KeyB': app.action('lightning'); break;
+        case 'KeyM': app.action('mute'); break;
         case 'KeyX': {
           const i = (WEATHER_KEYS.indexOf(app.weather.key) + 1) % WEATHER_KEYS.length;
           app.setWeather(WEATHER_KEYS[i]);

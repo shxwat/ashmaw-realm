@@ -123,25 +123,25 @@ function volcanoCone(v, x, z) {
    * the *count* jitter from angle-space noise stops them being evenly spaced.
    */
   const chanJitter = noise.simplex2(Math.cos(ang * 3.0) * 2.2, Math.sin(ang * 3.0) * 2.2);
-  const chanPhase = ang * 9.0 + chanJitter * 1.6;
+  const chanPhase = ang * 7.0 + chanJitter * 0.65;
   const vee = 1.0 - Math.abs(Math.cos(chanPhase));          // 0 at ridge, 1 in channel
   // Exponent kept just below 1. A sharper cusp (0.55 was tried) has an
   // effectively infinite derivative at the channel floor, and the terrain mesh
   // samples at ~9 m — so the cusp lands at a different sub-quad position on
   // every radial line and the surface breaks into hard visible triangles.
   // This profile is still V-ish but band-limited enough for the grid to hold.
-  const veeSharp = Math.pow(vee, 0.88);
+  const veeSharp = smoothstep(0.0, 1.0, vee);
 
   // Depth envelope: nothing at the rim, maximum at mid-flank, buried at the base.
   const flank = smoothstep(0.05, 0.42, k) * smoothstep(0.95, 0.62, k);
   // Long-wavelength variation so not every channel is the same depth.
   const chanVary = 0.55 + 0.45 * (noise.fbm2(x * 0.0035, z * 0.0035, 3) * 0.5 + 0.5);
-  h -= veeSharp * 46 * flank * chanVary;
+  h -= veeSharp * 27 * flank * chanVary;
 
   // The interfluves (ridges between channels) stand proud — same signal
   // inverted, weaker, and biased to the upper cone where they are freshest.
   const ridge = Math.pow(1.0 - vee, 1.8);
-  h += ridge * 20 * smoothstep(0.10, 0.70, k) * chanVary;
+  h += ridge * 9 * smoothstep(0.10, 0.70, k) * chanVary;
 
   // Fine radial corrugation, one octave up, keeps the flanks from reading as
   // smooth ruled surfaces between the big channels.
@@ -152,12 +152,12 @@ function volcanoCone(v, x, z) {
   // period shrank to ~23 m near the summit against a 9 m grid, which aliased
   // into jagged creases rather than corrugation.
   const fine = 1.0 - Math.abs(Math.cos(ang * 17.0 + chanJitter * 3.0));
-  h -= fine * 7.0 * smoothstep(0.08, 0.42, k) * smoothstep(0.82, 0.5, k);
+  h -= fine * 2.5 * smoothstep(0.08, 0.42, k) * smoothstep(0.82, 0.5, k);
 
   // Terraced basalt strata: stepped ledges from successive flow units.
   const stepH = 16.0;
   const stepVal = Math.sin(h / stepH * Math.PI * 2.0);
-  const terrace = smoothstep(-0.2, 0.6, stepVal) * 4.5 * smoothstep(0.2, 0.9, k);
+  const terrace = smoothstep(-0.2, 0.6, stepVal) * 1.2 * smoothstep(0.2, 0.9, k);
   h += terrace;
 
   // 4. Parasitic Flank Vent (Cinder Cone on shoulder)

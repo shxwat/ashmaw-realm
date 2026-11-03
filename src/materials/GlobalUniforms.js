@@ -34,6 +34,9 @@ export const G = {
 
   // eruption
   uShockwave:    { value: new THREE.Vector4(0, 0, 0, -1) }, // xyz origin, w radius (<0 = off)
+
+  // the dragon's roar — a second, smaller pressure wave that only foliage feels
+  uRoarWave:     { value: new THREE.Vector4(0, 0, 0, -1) },
 };
 
 /** Advance the shared clock. Called once per frame by App. */

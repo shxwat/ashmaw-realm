@@ -20,7 +20,7 @@ import { bus, EV } from './EventBus.js';
 import { Settings, detectTier } from './Settings.js';
 import { PerfMonitor } from './PerfMonitor.js';
 import { AssetLoader } from '../loaders/AssetLoader.js';
-import { buildTextures } from '../materials/ProceduralTextures.js';
+import { buildTextures, loadScannedRock } from '../materials/ProceduralTextures.js';
 import { MaterialLibrary } from '../materials/MaterialLibrary.js';
 import { G, tickGlobals } from '../materials/GlobalUniforms.js';
 import { Sky } from '../scene/Sky.js';
@@ -49,6 +49,10 @@ import { CameraRig } from '../camera/CameraRig.js';
 import { CinematicDirector } from '../camera/CinematicDirector.js';
 import { WeatherSystem } from '../weather/WeatherSystem.js';
 import { Eruption } from '../events/Eruption.js';
+import { Lightning } from '../events/Lightning.js';
+import { Cataclysm } from '../events/Cataclysm.js';
+import { Wildfire } from '../world/Wildfire.js';
+import { SoundEngine } from '../audio/SoundEngine.js';
 import { UI } from '../ui/UI.js';
 import { WORLD, height } from '../world/Heightfield.js';
 
@@ -111,7 +115,7 @@ export class App {
       this.renderer.toneMappingExposure = 0.92;
       this.renderer.shadowMap.enabled = S.shadows;
       this.renderer.shadowMap.type = S.softShadows
-        ? THREE.VSMShadowMap
+        ? THREE.PCFSoftShadowMap
         : THREE.PCFShadowMap;
       // The composer renders many passes per frame; auto-reset would leave
       // info reflecting only the last fullscreen quad. Reset once per frame.
@@ -129,8 +133,9 @@ export class App {
     });
 
     // ── textures & materials ─────────────────────────────────────────
-    await step(0.22, 'Weaving textures', () => {
+    await step(0.22, 'Weaving textures', async () => {
       this.textures = buildTextures();
+      await loadScannedRock(this.textures);
     });
 
     // ── sky first: materials want an environment map ─────────────────
@@ -166,7 +171,7 @@ export class App {
     await step(0.61, 'Letting the rivers run', () => {
       this.water = new Water(this.materials, S);
       this.scene.add(this.water.group);
-      this.ocean = new Ocean(this.materials, this.sky);
+      this.ocean = new Ocean(this.materials, this.sky, this.terrain);
       this.scene.add(this.ocean.mesh);
     });
 
@@ -223,6 +228,8 @@ export class App {
       this.scene.add(this.rain.group);
       this.birds = new Birds(S);
       this.scene.add(this.birds.group);
+      this.wildfire = new Wildfire(S);
+      this.scene.add(this.wildfire.group);
     });
 
     // ── the dragon ───────────────────────────────────────────────────
@@ -268,7 +275,11 @@ export class App {
       this.weather.scene = this.scene;
       this.weather.apply('sunset', 0);
 
+      this.lightning = new Lightning({ lights: this.lights });
+      this.scene.add(this.lightning.group);
+
       this.eruption = new Eruption({
+        lightning: this.lightning,
         volcano: this.volcano,
         weather: this.weather,
         village: this.village,
@@ -288,6 +299,19 @@ export class App {
         village: this.village,
         castle: this.castle,
         eruption: this.eruption,
+      });
+
+      this.cataclysm = new Cataclysm(this);
+      this.sound = new SoundEngine({
+        getListener: () => this.camera,
+        getSurge: () => this.volcano.surge,
+        getBurning: () => this.wildfire.activeCount,
+      });
+
+      // The roar's pressure wave: leaves the jaws, races out at ~300 m/s.
+      this._roar = null;
+      bus.on(EV.ROAR, ({ origin }) => {
+        this._roar = { origin: origin.clone(), t: 0 };
       });
 
       this.ui = new UI(this);
@@ -311,6 +335,7 @@ export class App {
   /* ── loop ─────────────────────────────────────────────────────────── */
 
   start() {
+    this.started = true;
     this.clock.start();
     this.director.start(0);
     this.dragon.animator.circle({ radius: 520, altitude: 420, speed: 44 });
@@ -353,6 +378,9 @@ export class App {
       this.dragon.animator.update(dt, this.camera);
       this.flight.update(dt, this.camera);
       this.fire.update(dt, this.camera);
+      this.wildfire.update(dt, this.camera, this.fire.group.visible);
+      this.lightning.update(dt);
+      this._updateRoar(dt);
       this.volcano.update(dt, this.camera);
       this.lava.update(dt, this.camera);
       this.water.update(dt, this.camera);
@@ -387,10 +415,35 @@ export class App {
       ventStrength: 0.16 + this.volcano.surge * 0.7,
       focusTarget: this.rig.focus,
       mood: this.weather.mood,
+      waves: this._waves(),
     });
+    this.sound.update(dt);
 
     this.post.render(Math.max(dt, 1e-4));
     this.perf.update(Math.max(raw, 1e-4));
+  }
+
+  _updateRoar(dt) {
+    const r = this._roar;
+    if (!r) return;
+    r.t += dt;
+    const R = r.t * 300;
+    if (R > 900) { this._roar = null; G.uRoarWave.value.w = -1; return; }
+    G.uRoarWave.value.set(r.origin.x, r.origin.y, r.origin.z, R);
+  }
+
+  /** Expanding pressure fronts the grade pass should refract. */
+  _waves() {
+    const out = [];
+    const S = G.uShockwave.value;
+    if (S.w > 0) {
+      out.push({ origin: this.volcano.vent, radius: S.w, strength: 1.4 * (1 - Math.min(1, S.w / 1500)) });
+    }
+    if (this._roar) {
+      const R = this._roar.t * 300;
+      out.push({ origin: this._roar.origin, radius: R, strength: 0.9 * (1 - R / 900) });
+    }
+    return out;
   }
 
   /* ── commands (called by UI) ──────────────────────────────────────── */
@@ -439,6 +492,16 @@ export class App {
       case 'roar': a.roar(); break;
       case 'erupt': this.eruption.trigger(); break;
       case 'flyby': a.flyby(); break;
+      case 'lightning': this.lightning.stormStrike(this.rig.focus, 450); break;
+      case 'cataclysm': this.cataclysm.trigger(); break;
+      case 'mute': {
+        const m = this.sound.toggleMute();
+        document.querySelectorAll('[data-act="mute"]').forEach((b) => {
+          b.textContent = m ? 'Sound Off' : 'Sound On';
+          b.classList.toggle('is-on', !m);
+        });
+        break;
+      }
     }
   }
 
@@ -451,7 +514,7 @@ export class App {
     const S = this.settings.apply(tier);
     this.renderer.setPixelRatio(S.pixelRatio);
     this.renderer.shadowMap.enabled = S.shadows;
-    this.renderer.shadowMap.type = S.softShadows ? THREE.VSMShadowMap : THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = S.softShadows ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     this.lights.applyQuality(S);
     this.torches.applyQuality(S);
     this.post.applyQuality(S);
@@ -479,7 +542,7 @@ export class App {
     for (const s of [this.terrain, this.lava, this.water, this.ocean, this.volcano, this.rocks,
       this.forest, this.grass, this.castle, this.village, this.ruins, this.torches,
       this.atmos, this.rain, this.clouds, this.birds, this.fire, this.sky, this.post,
-      this.props, this.flight]) {
+      this.props, this.flight, this.wildfire, this.lightning, this.sound]) {
       s?.dispose?.();
     }
     this.renderer.dispose();

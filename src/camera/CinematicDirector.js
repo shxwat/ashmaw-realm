@@ -46,12 +46,12 @@ export class CinematicDirector {
     return [
       {
         name: 'The Grand Caldera',
-        dur: 8, fov: 36,
+        dur: 12, fov: 40,
         // Dramatic crane sweep over the caldera rim into the magmatic throat.
-        from: V(vol.x + 380, vol.height + 140, vol.z + 420),
-        to:   V(vol.x + 180, vol.height + 65, vol.z + 240),
-        look: V(vol.x, vol.height - 20, vol.z),
-        lookTo: V(vol.x, vol.height + 60, vol.z),
+        from: V(120, 138, 700),
+        to:   V(35, 164, 505),
+        look: V(vol.x, vol.height * 0.64, vol.z),
+        lookTo: V(vol.x, vol.height * 0.72, vol.z),
         ease: 'power1.inOut',
         onEnter: () => w.dragon.animator.circle({ radius: 520, altitude: 420, speed: 44 }),
       },
@@ -177,9 +177,30 @@ export class CinematicDirector {
   }
 
   next() {
+    // A one-off sequence (the Cataclysm) hands back to the main reel when done.
+    if (this._main && this.index + 1 >= this.shots.length) {
+      this.shots = this._main;
+      this._main = null;
+      const done = this._onSequenceDone;
+      this._onSequenceDone = null;
+      this.index = 0;
+      this._enter(this.shots[0]);
+      done?.();
+      return;
+    }
     this.index = (this.index + 1) % this.shots.length;
     this._enter(this.shots[this.index]);
   }
+
+  /** Play a one-off list of shots, then resume the main reel from the top. */
+  playSequence(shots, onDone) {
+    if (!this._main) this._main = this.shots;
+    this.shots = shots;
+    this._onSequenceDone = onDone;
+    this.start(0);
+  }
+
+  get inSequence() { return !!this._main; }
 
   _enter(shot) {
     this.shot = shot;

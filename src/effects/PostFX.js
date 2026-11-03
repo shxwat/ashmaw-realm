@@ -184,6 +184,25 @@ export class PostFX {
       );
     }
 
+    // ── pressure waves (eruption blast, dragon roar) ─────────────────
+    {
+      let best = null, bestS = 0;
+      for (const w of ctx.waves ?? []) {
+        if (!w || w.radius <= 0 || w.strength <= 0.001) continue;
+        if (!isInFrontOf(w.origin, this.camera)) continue;
+        if (w.strength > bestS) { best = w; bestS = w.strength; }
+      }
+      const R = u.uRipple.value;
+      if (best) {
+        const uv = worldToScreen(best.origin, this.camera, new THREE.Vector2());
+        const dist = Math.max(30, this.camera.position.distanceTo(best.origin));
+        const halfH = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+        R.set(uv.x, uv.y, best.radius / (2 * dist * halfH), best.strength);
+      } else {
+        R.w = 0;
+      }
+    }
+
     // ── motion blur from camera angular + lateral velocity ───────────
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);

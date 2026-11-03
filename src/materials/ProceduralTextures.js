@@ -507,3 +507,24 @@ function smooth(e0, e1, x) {
   const t = clamp01((x - e0) / (e1 - e0 || 1e-6));
   return t * t * (3 - 2 * t);
 }
+
+/** Small scanned-rock upgrade, with the procedural surface as an offline fallback. */
+export async function loadScannedRock(T) {
+  const loader = new THREE.TextureLoader();
+  const base = new URL('../../assets/materials/', import.meta.url);
+  const slots = [['map', 'rock-color.webp'], ['normalMap', 'rock-normal.webp'], ['roughnessMap', 'rock-roughness.webp']];
+  const results = await Promise.allSettled(slots.map(async ([slot, file]) => {
+    const texture = await loader.loadAsync(new URL(file, base).href);
+    texture.colorSpace = slot === 'map' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+    texture.anisotropy = 4;
+    texture.name = `scanned-rock-${slot}`;
+    return [slot, texture];
+  }));
+  for (const result of results) {
+    if (result.status !== 'fulfilled') continue;
+    const [slot, texture] = result.value;
+    T.rock[slot].dispose();
+    T.rock[slot] = texture;
+  }
+}

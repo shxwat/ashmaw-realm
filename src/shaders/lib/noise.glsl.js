@@ -29,6 +29,7 @@ uniform vec2  uWindDir;
 uniform float uWindStrength;
 uniform float uGustPhase;
 uniform vec4  uShockwave;
+uniform vec4  uRoarWave;
 #endif
 `;
 

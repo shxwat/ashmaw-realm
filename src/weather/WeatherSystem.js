@@ -16,7 +16,7 @@ import * as THREE from 'three';
 import { gsap } from 'gsap';
 import { bus, EV } from '../core/EventBus.js';
 import { G } from '../materials/GlobalUniforms.js';
-import { WORLD } from '../world/Heightfield.js';
+import { WORLD, height } from '../world/Heightfield.js';
 import { clamp, lerp, smoothstep, TAU } from '../utils/MathX.js';
 
 /* -- presets -------------------------------------------------------------- */
@@ -24,10 +24,10 @@ const P = {
   sunset: {
     label: 'Sunset',
     tod: 0.685,
-    sun: { color: 0xffb866, intensity: 6.5 },
-    sky: { zenith: 0x223868, horizon: 0xf09c58, ground: 0x281c1a, haze: 0.20, cloudCover: 0.34, cloudSharp: 0.28, stars: 0.0, moon: 0 },
+    sun: { color: 0xffcf9d, intensity: 5.4 },
+    sky: { zenith: 0x243f59, horizon: 0xc38d69, ground: 0x281c1a, haze: 0.20, cloudCover: 0.34, cloudSharp: 0.28, stars: 0.0, moon: 0 },
     cloud: { color: 0xf0c492, shadow: 0x4e4048, opacity: 0.34 },
-    light: { hemi: 1.05, skyColor: 0xe2a472, groundColor: 0xa86238, ambient: 0.30, ambientColor: 0xd89a68, rim: 1.1, rimColor: 0xe8a875, crater: 1200, lake: 650 },
+    light: { hemi: 1.05, skyColor: 0x899aad, groundColor: 0x5e4333, ambient: 0.30, ambientColor: 0xd89a68, rim: 1.1, rimColor: 0xe8a875, crater: 1200, lake: 650 },
     fog: { color: 0x8c5e50, density: 0.00018, banks: 0.045, bankColor: 0xb0806c },
     ember: 1.25,
     particles: { ash: 0.35, ember: 1.1, dust: 1.0, wind: 0.1, leaf: 0.6, rain: 0 },
@@ -215,7 +215,7 @@ export class WeatherSystem {
       ember: p.ember,
       wind: p.wind,
       wet: p.wet ?? 0,
-      ashLoad: p.ashLoad ?? 0.25,
+      ashLoad: p.ashLoad ?? 0.07,
 
       pAsh: p.particles.ash,
       pEmber: p.particles.ember,
@@ -350,10 +350,10 @@ export class WeatherSystem {
       sunIntensity: keyI * (1 + boost * 0.15),
       skyColor: s.skyLight.getHex(),
       groundColor: s.groundLight.getHex(),
-      hemiIntensity: s.hemi,
-      ambientIntensity: s.ambient,
+      hemiIntensity: s.hemi * 0.65,
+      ambientIntensity: s.ambient * 0.42,
       ambientColor: s.ambientColor.getHex(),
-      rimIntensity: s.rim,
+      rimIntensity: s.rim * 0.72,
       rimColor: s.rimColor.getHex(),
       craterIntensity: s.crater * (1 + boost * 2.2),
       lakeIntensity: s.lake * (1 + boost * 1.6),
@@ -441,24 +441,19 @@ export class WeatherSystem {
   }
 
   _updateLightning(dt, enable) {
-    const L = this.lights.strike;
-    if (enable < 0.1) { L.intensity = 0; return; }
+    if (enable < 0.1) return;
     this._lightningT += dt;
     if (this._lightningT > this._nextStrike) {
       this._lightningT = 0;
-      this._nextStrike = 4 + Math.random() * 12;
-      // Multi-flash: real lightning stutters.
-      const tl = gsap.timeline();
-      const peak = 6 + Math.random() * 10;
-      tl.to(L, { intensity: peak, duration: 0.045, ease: 'none' })
-        .to(L, { intensity: 0.4, duration: 0.07 })
-        .to(L, { intensity: peak * 0.7, duration: 0.04 })
-        .to(L, { intensity: 0, duration: 0.4, ease: 'power2.out' });
-      L.position.set(
-        (Math.random() - 0.5) * 1400, 900, (Math.random() - 0.5) * 1400,
-      );
-      bus.emit(EV.LIGHTNING, {});
-      bus.emit(EV.FLASH, { intensity: 0.22, duration: 0.22, color: '#dce8ff' });
+      // Storms cluster: a strike makes a quick follow-up likely.
+      this._nextStrike = Math.random() < 0.35 ? 0.4 + Math.random() * 1.2 : 3 + Math.random() * 9;
+      // The bolt itself, the light and the flash belong to Lightning (events/);
+      // the weather only decides *when* and roughly *where*.
+      const x = (Math.random() - 0.5) * 1800, z = 150 + (Math.random() - 0.5) * 1600;
+      const to = new THREE.Vector3(x, height(x, z), z);
+      const from = new THREE.Vector3(x + (Math.random() - 0.5) * 300, 820 + Math.random() * 160, z + (Math.random() - 0.5) * 300);
+      bus.emit(EV.LIGHTNING, { from, to });
     }
   }
+
 }

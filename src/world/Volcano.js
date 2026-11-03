@@ -456,7 +456,7 @@ export class Volcano {
       b.delay = Math.random() * 2.6;
     }
 
-    bus.emit(EV.ERUPTION, { stage: 'blast' });
+    bus.emit(EV.ERUPTION, { stage: 'blast', pos: this.vent.clone() });
     bus.emit(EV.SHAKE, { amplitude: 2.4, duration: 7.5, frequency: 22 });
     bus.emit(EV.FLASH, { intensity: 0.55, duration: 0.6, color: '#ffd9a8' });
     return 26;
@@ -525,6 +525,12 @@ export class Volcano {
         const ground = height(b.p.x, b.p.z);
         if (b.p.y < ground + b.s * 0.5) {
           b.alive = false;
+          // Incandescent rock sets what it lands on alight. Not every bomb, or
+          // the flanks would eat the whole wildfire budget in one eruption.
+          bus.emit(EV.IGNITE, {
+            pos: b.p.clone(), radius: 10 + b.s * 1.5,
+            strength: 0.45, impact: true, ignite: Math.random() < 0.3,
+          });
           if (Math.hypot(b.p.x - camera.position.x, b.p.z - camera.position.z) < 400) {
             bus.emit(EV.SHAKE, { amplitude: 0.35, duration: 0.5, frequency: 30 });
           }

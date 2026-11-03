@@ -52,6 +52,9 @@ export const CinematicShader = {
     uHighlightTint:{ value: new THREE.Color(1.06, 0.96, 0.84) },
     uToneMapped:   { value: 0 },
     uHalation:     { value: 0.5 },
+
+    // pressure-wave refraction: xy screen centre, z radius (uv-y units), w strength
+    uRipple:       { value: new THREE.Vector4(0.5, 0.5, 0, 0) },
   },
 
   vertexShader: /* glsl */`
@@ -96,6 +99,7 @@ export const CinematicShader = {
     uniform vec3  uShadowTint;
     uniform vec3  uHighlightTint;
     uniform float uHalation;
+    uniform vec4  uRipple;
 
     ${NOISE_GLSL}
 
@@ -104,6 +108,18 @@ export const CinematicShader = {
     void main(){
       vec2 uv = vUv;
       float aspect = uResolution.x / max(uResolution.y, 1.0);
+
+      // ── pressure wave ──────────────────────────────────────────────
+      // A thin lens ring: the air just inside the front is compressed, so it
+      // bends light outward; just behind it, rarefied, inward. That sign flip
+      // across the band is what reads as a *wave* rather than a blur.
+      if (uRipple.w > 0.001) {
+        vec2 d = (uv - uRipple.xy) * vec2(aspect, 1.0);
+        float r = length(d);
+        float x = (r - uRipple.z) / max(uRipple.z * 0.16 + 0.015, 0.02);
+        float lens = x * exp(-x * x * 1.4);
+        uv -= (d / max(r, 1e-4)) / vec2(aspect, 1.0) * lens * uRipple.w * 0.03;
+      }
 
       // ── heat distortion ────────────────────────────────────────────
       vec2 heatUv = uv;
@@ -138,7 +154,11 @@ export const CinematicShader = {
       float mbLen = min(length(mb), 0.035);
       if (mbLen > 0.0) mb = normalize(mb) * mbLen;
 
-      vec3 col = vec3(0.0);
+      vec3 col;
+      if (uMotionAmount < 0.001 && uChroma < 0.001) {
+        col = texture2D(tDiffuse, heatUv).rgb;
+      } else {
+      col = vec3(0.0);
       const int TAPS = 5;
       float wsum = 0.0;
       for (int i = 0; i < TAPS; i++) {
@@ -151,6 +171,7 @@ export const CinematicShader = {
         wsum += w;
       }
       col /= wsum;
+      }
 
       // ── god rays ───────────────────────────────────────────────────
       if (uGodRays > 0.001 && uSunVisible > 0.001) {

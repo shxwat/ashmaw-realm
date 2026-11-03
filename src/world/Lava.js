@@ -82,35 +82,41 @@ void main(){
   float turb2 = fbm(vec3(uvB * 10.0, uTime * 0.7), 3) * 0.5 + 0.5;
 
   // Heat field — center stream stays molten hot
-  float heat = edge * 1.1
-             + (1.0 - plateAge * 0.6) * 0.35
-             + turb * 0.40 + turb2 * 0.15
-             + shear * 0.45
+  // Heat field. These terms used to sum past 1.0 almost everywhere (a plate
+  // interior on the centreline scored ~1.6 before surge), so the whole lake
+  // saturated lavaRamp's white end and read as a flat glowing slab. Rebalanced
+  // so plates sit in the dark-crust band and only seams + the stream run hot.
+  float heat = edge * 0.57
+             + (1.0 - plateAge * 0.7) * 0.16
+             + turb * 0.24 + turb2 * 0.08
+             + shear * 0.20
              + uHeatBias;
 
   // Fluid molten core in the middle of the river
   float coreStream = smoothstep(0.7, 0.0, centerDist);
-  heat += coreStream * 0.55;
+  heat += coreStream * 0.18 * (0.6 + turb);
 
   heat = clamp(heat * (0.9 + uSurge * 1.0), 0.0, 1.8);
 
   // Cooled pahoehoe skin: darkens plate interiors to deep red-black, but preserves glowing fissures
   float skin = smoothstep(0.3, 0.85, plateAge) * (1.0 - edge) * (1.0 - coreStream * 0.6);
-  float finalHeat = heat * (1.0 - skin * 0.55);
+  float finalHeat = heat * (1.0 - skin * 0.7);
 
-  vec3 col = lavaRamp(clamp(finalHeat, 0.0, 1.0));
+  vec3 col = lavaRamp(clamp(finalHeat, 0.0, 0.84 + uSurge * 0.16));
 
   // Incandescent scatter into the viewer at grazing angles
   vec3 V = normalize(uCameraPos - vWPos);
   float graze = pow(1.0 - abs(V.y), 2.2);
-  col += vec3(1.0, 0.45, 0.12) * graze * finalHeat * 0.6;
+  col += vec3(1.0, 0.45, 0.12) * graze * finalHeat * finalHeat * 0.45;
 
   // Natural bank transition: warm incandescent border blending into terrain
   float bankEdge = smoothstep(0.8, 1.0, centerDist);
   col = mix(col, vec3(0.18, 0.04, 0.02), bankEdge * 0.65);
-  col += vec3(1.0, 0.35, 0.08) * (1.0 - bankEdge) * 0.25;
+  // (This used to be weighted by (1 − bankEdge) — i.e. the *interior* — which
+  // washed a flat orange over every crust plate. It belongs at the border.)
+  col += vec3(1.0, 0.35, 0.08) * smoothstep(0.55, 0.9, centerDist) * (1.0 - bankEdge) * 0.25;
 
-  float emissive = (0.75 + finalHeat * 2.2) * uEmberMood * (1.0 + uSurge * 1.4);
+  float emissive = (0.45 + finalHeat * 1.25) * uEmberMood * (1.0 + uSurge * 1.2);
   vec3 outCol = col * emissive;
 
   // Exponential-squared fog
@@ -162,7 +168,7 @@ export class Lava {
     // ── lake ────────────────────────────────────────────────────────
     const L = WORLD.lavaLake;
     const lakeGeo = buildBasin(L.x, L.z, L.radius, L.y - 2.2, { segments: 128, wobble: 0.16 });
-    const lakeMat = makeLavaMaterial({ flow: 0.6, crustScale: 0.55, heatBias: -0.18 });
+    const lakeMat = makeLavaMaterial({ flow: 0.6, crustScale: 0.55, heatBias: -0.34 });
     const lake = new THREE.Mesh(lakeGeo, lakeMat);
     lake.name = 'LavaLake';
     this.group.add(lake);

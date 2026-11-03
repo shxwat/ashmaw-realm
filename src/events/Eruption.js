@@ -21,7 +21,8 @@ import { bus, EV } from '../core/EventBus.js';
 import { WORLD } from '../world/Heightfield.js';
 
 export class Eruption {
-  constructor({ volcano, weather, village, dragon, lava, rig }) {
+  constructor({ volcano, weather, village, dragon, lava, rig, lightning }) {
+    this.lightning = lightning;
     this.volcano = volcano;
     this.weather = weather;
     this.village = village;
@@ -32,6 +33,7 @@ export class Eruption {
     this.active = false;
     this.disturbance = 0;   // 0..1, read by the village for light flicker
     this._boost = { v: 0 };
+    this._storm = { v: 0 };   // volcanic-lightning rate in the plume
   }
 
   trigger() {
@@ -63,6 +65,13 @@ export class Eruption {
       });
     }, null, 1.9);
 
+    // ── 2.4 — the column charges up: volcanic lightning ──────────────
+    // Ash grinding against ash in the plume separates charge exactly like a
+    // thundercloud. Builds fast, peaks with the column, outlasts the fountain.
+    tl.to(this._storm, { v: 1.6, duration: 3, ease: 'power2.in' }, 2.4);
+    tl.to(this._storm, { v: 0.5, duration: 8, ease: 'sine.inOut' }, 12);
+    tl.to(this._storm, { v: 0, duration: 6 }, 22);
+
     // ── 3.0 — the sky turns ──────────────────────────────────────────
     tl.call(() => this.weather.apply('eruption', 4.5), null, 3.0);
     tl.to(this._boost, { v: 1, duration: 5, ease: 'power2.out' }, 2.0);
@@ -86,6 +95,7 @@ export class Eruption {
   }
 
   update(dt) {
+    this.lightning?.setVolcanic(this._storm.v, this.volcano.vent);
     this.weather.setEruptionBoost(this._boost.v);
     this.lava.setSurge(Math.max(this.volcano.surge, this._boost.v * 0.45));
   }

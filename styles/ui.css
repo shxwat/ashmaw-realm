@@ -224,6 +224,17 @@ body:has(.bars.is-on){ --bar-h: 9.5vh; }
 .chip--act:hover{ background:rgba(255,140,60,.2); color:#fff; }
 .chip--danger{ color:#ffb3a2; border-color:rgba(255,74,43,.35); background:rgba(255,60,30,.12); }
 .chip--danger:hover{ background:rgba(255,60,30,.28); }
+.chip--cataclysm{
+  flex-basis:100%; padding:9px 8px; font-weight:700; letter-spacing:.42em;
+  color:#fff1e6; border-color:rgba(255,74,43,.6);
+  background:linear-gradient(90deg, rgba(120,10,0,.55), rgba(255,70,20,.38), rgba(120,10,0,.55));
+  background-size:200% 100%;
+  box-shadow:0 0 0 1px rgba(255,90,40,.15), 0 0 18px rgba(255,60,20,.25);
+  animation:cata 3.2s ease-in-out infinite;
+}
+.chip--cataclysm:hover{ box-shadow:0 0 0 1px rgba(255,120,60,.4), 0 0 28px rgba(255,70,20,.55); color:#fff; }
+@keyframes cata{ 0%,100%{ background-position:0% 0; } 50%{ background-position:100% 0; } }
+@media (prefers-reduced-motion: reduce){ .chip--cataclysm{ animation:none; } }
 
 .slider{ display:block; margin-top:11px; }
 .slider span{ display:flex; justify-content:space-between; font-size:8.5px; letter-spacing:.26em; text-transform:uppercase; color:#8a8280; margin-bottom:7px; }

@@ -31,6 +31,7 @@
  * to perturb the normal to catch light.
  */
 import * as THREE from 'three';
+import { WORLD } from './Heightfield.js';
 import { G } from '../materials/GlobalUniforms.js';
 
 const SEA_LEVEL = 2.5;
@@ -95,21 +96,31 @@ export class Ocean {
    *             gradient. Its uniforms are shared live (not copied), so the
    *             reflection tracks weather and time of day automatically.
    */
-  constructor(materials, sky) {
+  constructor(materials, sky, terrain) {
+    // Reuse the existing heightfield vertices: no extra terrain sampling,
+    // downloads, reflection cameras, or depth render pass for shoreline depth.
+    const heights = terrain.geometry.attributes.position;
+    const side = terrain.settings.terrainSegments + 1;
+    const bed = new Uint8Array(side * side);
+    for (let i = 0; i < bed.length; i++) {
+      bed[i] = Math.round(THREE.MathUtils.clamp((heights.getY(i) + 24) / 48, 0, 1) * 255);
+    }
+    this.bathymetry = new THREE.DataTexture(bed, side, side, THREE.RedFormat);
+    this.bathymetry.minFilter = this.bathymetry.magFilter = THREE.LinearFilter;
+    this.bathymetry.needsUpdate = true;
     // Radial grid: dense near the shore where the camera lives, coarse out at
     // the horizon. A uniform 180² grid spent most of its vertices 6 km away.
     const geometry = new THREE.PlaneGeometry(15000, 15000, 256, 256);
     geometry.rotateX(-Math.PI / 2);
 
-    const material = new THREE.MeshPhysicalMaterial({
+    const material = new THREE.MeshStandardMaterial({
       color: 0x0b2a38,
-      roughness: 0.08,
+      roughness: 0.18,
       metalness: 0.0,
       envMap: materials.env,
-      envMapIntensity: 2.4,   // reflection is entirely the env map's job here
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.08,
+      envMapIntensity: 0.65, // dielectric sheen; avoid doubling the sky reflection
       transparent: false,
+      fog: false, // horizon is blended to the live sky below; avoid a second fog tint
     });
     material.name = 'OpenOcean';
 
@@ -122,6 +133,8 @@ export class Ocean {
         uSunColor: G.uSunColor,
         uFogColor: G.uFogColor,
         uSeaLevel: { value: SEA_LEVEL },
+        uSeabed: { value: this.bathymetry },
+        uWorldSize: { value: WORLD.size },
         // Live handles on the sky gradient — same uniform objects the sky dome
         // renders with, so water and sky can never disagree about the horizon.
         uSkyHorizon: sky?.uniforms?.uHorizon ?? { value: new THREE.Color(0xd8763a) },
@@ -137,9 +150,10 @@ export class Ocean {
           uniform float uWindStrength;
           ${WAVE_GLSL}
         `)
-        .replace('#include <begin_vertex>', `#include <begin_vertex>
+        .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+          vec3 axDisplacement;
           {
-            vec3 wp = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            vec3 wp = (modelMatrix * vec4(position, 1.0)).xyz;
             float amp = 0.55 + uWindStrength * 0.40;
 
             // Flatten the swell toward the horizon. Beyond a few km a 3 m wave
@@ -150,15 +164,18 @@ export class Ocean {
 
             vec3 nrm;
             vec3 d = axWaves(wp, uTime, amp, nrm);
-            transformed += d;
+            axDisplacement = d;
 
             vOceanNrm  = nrm;
-            vOceanWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            vOceanWorld = (modelMatrix * vec4(position + d, 1.0)).xyz;
             // How much this vertex is being pinched by the horizontal
             // displacement — the classic cheap proxy for "this crest is about
             // to break", which is where foam belongs.
             vOceanFold = clamp(1.0 - nrm.y * 1.06, 0.0, 1.0);
           }
+        `)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+          transformed += axDisplacement;
         `)
         // The lighting solve needs the wave normal, not the plane's.
         .replace('#include <defaultnormal_vertex>', `
@@ -180,6 +197,8 @@ export class Ocean {
           uniform vec3  uFogColor;
           uniform vec3  uSkyHorizon;
           uniform vec3  uSkyZenith;
+          uniform sampler2D uSeabed;
+          uniform float uWorldSize;
 
           // Cheap value noise for the sub-quad ripple normals.
           float axHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -240,11 +259,20 @@ export class Ocean {
             // the drowned terrain goes green and translucent, deep water goes
             // near-black — that gradient is most of what says "this is water"
             // rather than "this is a blue plane".
-            float depth = clamp(vOceanWorld.y - (-6.0), 0.0, 1.0);
-            vec3 deep    = vec3(0.006, 0.032, 0.048);
-            vec3 shallow = vec3(0.045, 0.150, 0.150);
-            diffuseColor.rgb = mix(deep, shallow,
-              1.0 - smoothstep(0.0, 900.0, length(vOceanWorld.xz)) * 0.55);
+            vec2 shoreUv = vOceanWorld.xz / uWorldSize + 0.5;
+            vec2 bedUv = (shoreUv * ${(side - 1).toFixed(1)} + 0.5) / ${side.toFixed(1)};
+            float inIsland = step(0.0, shoreUv.x) * step(shoreUv.x, 1.0)
+                           * step(0.0, shoreUv.y) * step(shoreUv.y, 1.0);
+            float bedHeight = texture2D(uSeabed, bedUv).r * 48.0 - 24.0;
+            float depth = mix(60.0, max(0.0, vOceanWorld.y - bedHeight), inIsland);
+            vec3 deep = vec3(0.006, 0.026, 0.042);
+            vec3 shallow = vec3(0.045, 0.145, 0.125);
+            diffuseColor.rgb = mix(shallow, deep, 1.0 - exp(-depth * 0.16));
+            float shoreNoise = axVal(vOceanWorld.xz * 0.15 - uTime * 0.3);
+            float wash = 0.5 + 0.5 * sin(depth * 2.2 - uTime * 1.7 + shoreNoise * 3.0);
+            float shoreFoam = (1.0 - smoothstep(0.4, 3.8, depth))
+                            * smoothstep(0.38, 0.8, wash) * inIsland;
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.48, 0.56, 0.55), shoreFoam * 0.65);
 
             // Sub-surface glow on the back of a wave facing away from the sun:
             // light passing *through* the crest. Subtle, but it is the single
@@ -346,9 +374,17 @@ export class Ocean {
             float blend = far * far;                       // hold detail longer, then commit
             totalEmissiveRadiance = mix(totalEmissiveRadiance, uSkyHorizon * 0.92, blend);
           }
+        `)
+        .replace('#include <opaque_fragment>', `
+          // Fade the completed lighting result, including specular. Blending
+          // emissive alone left a bright reflection strip at the mesh edge.
+          float horizonBlend = smoothstep(1900.0, 6200.0,
+            length(vOceanWorld.xz - cameraPosition.xz));
+          outgoingLight = mix(outgoingLight, uSkyHorizon, horizonBlend * horizonBlend);
+          #include <opaque_fragment>
         `);
     };
-    material.customProgramCacheKey = () => 'ocean_gerstner_v2';
+    material.customProgramCacheKey = () => 'ocean_gerstner_v3';
 
     this.mesh = new THREE.Mesh(geometry, material);
     this.mesh.name = 'OpenOcean';
@@ -365,6 +401,7 @@ export class Ocean {
   }
 
   dispose() {
+    this.bathymetry.dispose();
     this.mesh.geometry.dispose();
     this.mesh.material.dispose();
   }

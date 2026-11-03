@@ -39,11 +39,11 @@ export class Terrain {
     const heat = new Float32Array(n);
     const frost = new Float32Array(n);
 
-    const cRock   = new THREE.Color(0x5a5458);
+    const cRock   = new THREE.Color(0x4c4944);
     const cBasalt = new THREE.Color(0x221d24);
     const cAsh    = new THREE.Color(0x3e383f);
-    const cDirt   = new THREE.Color(0x8a7254);
-    const cMoss   = new THREE.Color(0x526432);
+    const cDirt   = new THREE.Color(0x5b4935);
+    const cMoss   = new THREE.Color(0x34452b);
     const cScorch = new THREE.Color(0x1e1516);
     const cFrost  = new THREE.Color(0x8e8c9c);
     const cSulfur = new THREE.Color(0x948e28);
@@ -115,6 +115,18 @@ export class Terrain {
       frost[i] = frostV;
     }
 
+    // Broad crevice shading baked once from neighbouring grid heights. This
+    // grounds gullies and ledges without a fullscreen ambient-occlusion pass.
+    const stride = S + 1;
+    for (let z = 1; z < S; z++) {
+      for (let x = 1; x < S; x++) {
+        const i = z * stride + x;
+        const bowl = (pos.getY(i - 1) + pos.getY(i + 1)
+                    + pos.getY(i - stride) + pos.getY(i + stride)) * 0.25 - pos.getY(i);
+        const shade = 1 - clamp(bowl * 0.10, 0, 0.38);
+        colors[i * 3] *= shade; colors[i * 3 + 1] *= shade; colors[i * 3 + 2] *= shade;
+      }
+    }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.setAttribute('aHeat', new THREE.BufferAttribute(heat, 1));
     geo.setAttribute('aFrost', new THREE.BufferAttribute(frost, 1));
@@ -126,7 +138,7 @@ export class Terrain {
 
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.receiveShadow = true;
-    this.mesh.castShadow = false;   // self-shadowing a 2.4km mesh isn't worth it
+    this.mesh.castShadow = true;    // mountains must cast shadows across their own valleys
     this.mesh.name = 'Terrain';
     this.mesh.matrixAutoUpdate = false;
     this.mesh.updateMatrix();
@@ -162,7 +174,7 @@ export class Terrain {
       roughness: 0.90,
       metalness: 0.02,
       envMap: materials.env,
-      envMapIntensity: 1.15,
+      envMapIntensity: 0.65,
     });
     mat.name = 'terrain';
 
@@ -177,6 +189,7 @@ export class Terrain {
         uShockwave: G.uShockwave,
         uDetail: uDetail,
         uDetailN: uDetailN,
+        uRockN: { value: rockNrm },
         uRockMap: uRock,
       });
 
@@ -209,6 +222,7 @@ export class Terrain {
           ${AX_GLOBALS}
           uniform sampler2D uDetail;
           uniform sampler2D uDetailN;
+          uniform sampler2D uRockN;
           uniform sampler2D uRockMap;
           ${NOISE_GLSL}
         `)
@@ -216,8 +230,8 @@ export class Terrain {
         .replace('#include <map_fragment>', `
           {
             vec2 uvFlat  = vTWPos.xz * 0.032;
-            vec2 uvSideX = vTWPos.zy * 0.030;
-            vec2 uvSideZ = vTWPos.xy * 0.030;
+            vec2 uvSideX = vTWPos.zy * 0.008;
+            vec2 uvSideZ = vTWPos.xy * 0.008;
             vec3 nAbs = abs(normalize(vWNrm_x));   // world normal, injected by injectAmbient
             float wY = pow(nAbs.y, 4.0);
             vec3 rockS = texture2D(uRockMap, uvSideX).rgb * (1.0 - wY) * nAbs.x
@@ -239,65 +253,46 @@ export class Terrain {
             det += vec3(0.05, 0.028, 0.02) * strata;
 
             float d = det.r * 0.35 + det.g * 0.45 + det.b * 0.20;
-            float mod = 0.74 + (d / 0.45) * 0.26 + macro * 0.16;
+            float mod = 0.48 + (d / 0.45) * 0.42 + macro * 0.24;
             // Fade the fine albedo detail toward the macro average with
             // distance, for the same reason the detail normal fades: a 31 m
             // tile stops being texture and starts being noise once it drops
             // under a pixel. "macro" (a 350 m feature) carries the variation
             // that should still be visible from far away.
             float cd = length(cameraPosition - vTWPos);
-            float texFade = 1.0 - smoothstep(180.0, 780.0, cd);
-            float macroMod = 0.86 + macro * 0.24;
-            vec3 near = mix(vec3(mod), det / max(d, 0.02) * mod, 0.42);
+            float texFade = 1.0 - smoothstep(900.0, 3200.0, cd);
+            float macroMod = 0.64 + macro * 0.52;
+            // Preserve the scanned surface's fracture contrast. Normalising
+            // every texel back to a near-constant value erased the rock itself.
+            float surfaceValue = clamp(pow(max(d, 0.005) / 0.12, 0.80), 0.28, 2.5);
+            vec3 near = det / max(d, 0.02) * surfaceValue;
             diffuseColor.rgb *= mix(vec3(macroMod), near, texFade);
           }
         `)
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
           {
-            // The one and only detail normal on this surface — triplanar, so
-            // cliffs get rock bump rather than a stretched top-down smear.
-            vec2 uvSideX = vTWPos.zy * 0.030;
-            vec2 uvSideZ = vTWPos.xy * 0.030;
-            vec3 nAbs = abs(normalize(vWNrm_x));
-            float wY = pow(nAbs.y, 4.0);
-            vec3 mapN1 = texture2D(uDetailN, vTWPos.xz * 0.032).xyz * 2.0 - 1.0;
-            vec3 mapN2 = texture2D(uDetailN, uvSideX).xyz * 2.0 - 1.0;
-            vec3 mapN3 = texture2D(uDetailN, uvSideZ).xyz * 2.0 - 1.0;
-            vec3 mapN = mix(mapN2 * nAbs.x + mapN3 * nAbs.z, mapN1, wY);
-
-            // Two scales, faded independently — this is the whole trick.
-            //
-            // The fine tile (31 m) carries close-up tactile rock but drops
-            // below a pixel a few hundred metres out, where it stops being
-            // detail and becomes crawling static. The coarse tile (~4x larger)
-            // stays resolvable much further and is what keeps a mountainside
-            // from collapsing into visible mesh facets at range — the terrain
-            // is only 9 m per quad, so with *no* normal detail the raw
-            // triangles show through, which is exactly what happened when the
-            // fine layer alone was faded out at 620 m.
+            vec3 nW = normalize(vWNrm_x);
+            vec3 w = pow(abs(nW), vec3(4.0));
+            w /= max(w.x + w.y + w.z, 1e-4);
+            vec3 topN = texture2D(uDetailN, vTWPos.xz * 0.032).xyz * 2.0 - 1.0;
+            vec3 sideX = texture2D(uRockN, vTWPos.zy * 0.030).xyz * 2.0 - 1.0;
+            vec3 sideZ = texture2D(uRockN, vTWPos.xy * 0.030).xyz * 2.0 - 1.0;
+            // Project each tangent slope onto its own world plane. Adding a
+            // tangent-space RGB vector directly to a view normal rotated the
+            // terrain's lighting with the camera and biased every slope.
+            vec3 bump = vec3(-topN.x, 0.0, -topN.y) * w.y
+                      + vec3(0.0, -sideX.y, -sideX.x * sign(nW.x)) * w.x
+                      + vec3(-sideZ.x * sign(nW.z), -sideZ.y, 0.0) * w.z;
+            bump -= nW * dot(bump, nW);
             float nd = length(cameraPosition - vTWPos);
-            float fineFade   = 1.0 - smoothstep(260.0, 1300.0, nd);
-            float coarseFade = 1.0 - smoothstep(1400.0, 3600.0, nd);
-
-            // Mid tile (~125 m). This is the band that actually hides the
-            // terrain's 9 m triangulation at the distances hero shots are
-            // framed from — a few hundred metres out, where the fine tile has
-            // already gone sub-pixel but the coarse one is far too broad to
-            // break up a facet.
-            vec3 mN1 = texture2D(uDetailN, vTWPos.xz * 0.0082).xyz * 2.0 - 1.0;
-            vec3 mN2 = texture2D(uDetailN, vTWPos.zy * 0.0078).xyz * 2.0 - 1.0;
-            vec3 mN3 = texture2D(uDetailN, vTWPos.xy * 0.0078).xyz * 2.0 - 1.0;
-            vec3 midN = mix(mN2 * nAbs.x + mN3 * nAbs.z, mN1, wY);
-
-            normal = normalize(normal
-                             + mapN * 0.40 * fineFade
-                             + midN * 0.68 * coarseFade);
+            float fade = 1.0 - smoothstep(400.0, 2300.0, nd);
+            normal = normalize(normal + mat3(viewMatrix) * bump * 0.48 * fade);
           }
         `)
         // Molten cracks & Deep Crater Throat Magmatic Incandescence
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
           {
-            float heat = clamp(vHeat, 0.0, 1.0);
+            float heat = smoothstep(0.40, 0.98, vHeat);
             vec2 vVent = vec2(-300.0, -470.0);
             float dCrater = length(vTWPos.xz - vVent);
 
@@ -363,7 +358,7 @@ export class Terrain {
               // Kept well under the old gain: molten rock is bright, but pushed
               // past this it clips to white through the tonemap and the channel
               // stops reading as glowing *rock* and starts reading as a light.
-              totalEmissiveRadiance += lavaRamp(0.28 + g * 0.62) * g * 0.85 * uEmberMood;
+              totalEmissiveRadiance += lavaRamp(0.28 + g * 0.62) * g * 0.48 * uEmberMood;
 
               // Cooled crust: dark, and darkest on the plate interiors where it
               // has had longest to chill and oxidise.
@@ -374,7 +369,7 @@ export class Terrain {
           }
         `);
     };
-    mat.customProgramCacheKey = () => 'terrain_v3';
+    mat.customProgramCacheKey = () => 'terrain_v4';
 
     // microNormal is near-zero here on purpose: it is a *third* normal field
     // (see the note on the material above) and on terrain it only ever added

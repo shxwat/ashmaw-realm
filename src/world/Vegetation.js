@@ -47,6 +47,24 @@ function tint(geo, color, variance = 0.12, rng = Math.random) {
   return geo;
 }
 
+/** Intersecting foliage cards retain twig-sized gaps at a fraction of the
+ * old closed-canopy triangle count. UV halves select the shared species atlas. */
+function canopyCards(h, width, species, detail, rng) {
+  const parts = [];
+  const count = detail ? 3 : 2;
+  for (let i = 0; i < count; i++) {
+    const g = new THREE.PlaneGeometry(width, h, 1, 4);
+    const uv = g.attributes.uv;
+    for (let v = 0; v < uv.count; v++) uv.setX(v, (uv.getX(v) + species) * 0.5);
+    g.translate(0, h * 0.5, 0);
+    g.rotateY(i * Math.PI / count);
+    parts.push(g);
+  }
+  const geo = BGU.mergeGeometries(parts);
+  parts.forEach(g => g.dispose());
+  return tint(flex(geo, 0, h), 0xffffff, 0.06, rng);
+}
+
 /** Conifer: tapered trunk + stacked skirts. `detail` drives segment counts. */
 function buildConifer(rng, detail = 1) {
   const h = 16 + rng() * 16;
@@ -75,26 +93,9 @@ function buildConifer(rng, detail = 1) {
     }
   }
 
-  const skirts = [];
-  const layers = detail ? 4 + Math.floor(rng() * 2) : 3;
-  for (let i = 0; i < layers; i++) {
-    const t = i / layers;
-    const y = h * (0.30 + t * 0.62);
-    const r = (h * 0.30) * (1 - t * 0.72) * (0.85 + rng() * 0.3);
-    const ch = h * (0.20 + rng() * 0.10);
-    const cone = new THREE.ConeGeometry(r, ch, detail ? 9 : 5, 1, true);
-    cone.translate(0, y + ch * 0.28, 0);
-    cone.rotateY(rng() * TAU);
-    cone.rotateZ(lean * (0.4 + t));
-    skirts.push(cone);
-  }
-
   const trunkGeo = flex(BGU.mergeGeometries(trunkParts), 0, h, 2.2);
-  const leafGeo = tint(flex(BGU.mergeGeometries(skirts), 0, h, 1.15),
-    rng() > 0.72 ? 0x4a5a2c : 0x2f4225, 0.22, rng);
-
-  trunkParts.forEach((g) => g.dispose());
-  skirts.forEach((g) => g.dispose());
+  const leafGeo = canopyCards(h * 1.07, h * 0.67, 0, detail, rng);
+  trunkParts.forEach(g => g.dispose());
   return { trunkGeo, leafGeo, height: h };
 }
 
@@ -130,39 +131,9 @@ function buildBroadleaf(rng, detail = 1) {
   trunk.translate(0, h * 0.31, 0);
   parts.push(trunk);
 
-  const blobs = [];
-  const arms = detail ? 4 : 3;
-  for (let i = 0; i < arms; i++) {
-    const a = (i / arms) * TAU + rng() * 0.8;
-    const len = h * (0.34 + rng() * 0.2);
-    const b = new THREE.CylinderGeometry(0.12, 0.3, len, 5, 1);
-    b.translate(0, len / 2, 0);
-    b.rotateZ(0.5 + rng() * 0.35);
-    b.rotateY(a);
-    b.translate(0, h * 0.6, 0);
-    parts.push(b);
-
-    const r = h * (0.2 + rng() * 0.12);
-    const blob = new THREE.IcosahedronGeometry(r, detail ? 1 : 0);
-    const bp = blob.attributes.position;
-    for (let v = 0; v < bp.count; v++) {
-      const s = 0.78 + rng() * 0.42;
-      bp.setXYZ(v, bp.getX(v) * s * 1.25, bp.getY(v) * s * 0.72, bp.getZ(v) * s * 1.25);
-    }
-    blob.computeVertexNormals();
-    blob.translate(
-      Math.cos(a) * len * 0.72,
-      h * (0.62 + rng() * 0.3),
-      Math.sin(a) * len * 0.72,
-    );
-    blobs.push(blob);
-  }
-
   const trunkGeo = flex(BGU.mergeGeometries(parts), 0, h, 2.4);
-  const leafGeo = tint(flex(BGU.mergeGeometries(blobs), 0, h, 1.0),
-    rng() > 0.5 ? 0x4d5527 : 0x3a4a22, 0.24, rng);
-  parts.forEach((g) => g.dispose());
-  blobs.forEach((g) => g.dispose());
+  const leafGeo = canopyCards(h, h * 0.88, 1, detail, rng);
+  parts.forEach(g => g.dispose());
   return { trunkGeo, leafGeo, height: h };
 }
 
@@ -181,6 +152,10 @@ export class Forest {
     const trunkMat = materials.get('trunk');
     const leafMat = materials.get('foliage');
     const barkMat = materials.get('woodDark');
+    const canopyDepth = new THREE.MeshDepthMaterial({
+      map: leafMat.map, alphaTest: leafMat.alphaTest,
+      side: THREE.DoubleSide, depthPacking: THREE.RGBADepthPacking,
+    });
 
     // Build a small library of species/variants, then instance them.
     const VARIANTS = 5;
@@ -270,11 +245,12 @@ export class Forest {
         hiTrunk.castShadow = hiLeaf.castShadow = true;
         loTrunk.castShadow = loLeaf.castShadow = false;
         hiLeaf.receiveShadow = true;
+        hiLeaf.customDepthMaterial = loLeaf.customDepthMaterial = canopyDepth;
 
         for (let i = 0; i < pts.length; i++) {
           const [x, z] = pts[i];
           const y = height(x, z);
-          const s = 0.72 + rng() * 0.66;
+          const s = 0.55 + Math.pow(rng(), 0.65) * 1.05;
           // Slight tilt away from the slope normal keeps hillside trees natural.
           const [nx, ny, nz] = normalAt(x, z, 8);
           nrm.set(nx, ny, nz);

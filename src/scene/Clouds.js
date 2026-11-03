@@ -16,6 +16,7 @@
  */
 import * as THREE from 'three';
 import { NOISE_GLSL } from '../shaders/lib/noise.glsl.js';
+import { cloudNoise } from '../materials/CloudNoise.js';
 import { G } from '../materials/GlobalUniforms.js';
 import { WORLD } from '../world/Heightfield.js';
 import { TAU } from '../utils/MathX.js';
@@ -86,6 +87,7 @@ uniform vec3  uEmberColor;
 uniform float uEmberGlow;
 uniform float uOpacity;
 uniform float uSoft;
+uniform sampler2D uCloudNoise;
 
 ${NOISE_GLSL}
 
@@ -94,8 +96,8 @@ void main(){
 
   // Puff density: a soft ellipse eroded by fbm that evolves slowly.
   float base = 1.0 - length(vec2(uv.x * 0.74, uv.y * 1.45));
-  float n = fbm(vec3(vUvC * 4.6 + vSeed * 30.0, uTime * 0.018 + vSeed * 10.0), 5);
-  float detail = fbm(vec3(vUvC * 10.5 + vSeed * 17.0, uTime * 0.035), 3);
+  float n = texture2D(uCloudNoise, vUvC * 1.15 + vSeed * 3.7 + vec2(uTime * 0.002, 0.0)).r * 2.0 - 1.0;
+  float detail = texture2D(uCloudNoise, vUvC * 2.62 + vSeed * 2.3 - vec2(0.0, uTime * 0.003)).r * 2.0 - 1.0;
   float d = base + n * 0.48 + detail * 0.18 - 0.18;
   float density = smoothstep(0.14, 0.68, d);
   if (density < 0.01) discard;
@@ -167,6 +169,7 @@ export class Clouds {
         vertexShader: cloudVert, fragmentShader: cloudFrag,
         uniforms: {
           uTime: G.uTime,
+        uCloudNoise: { value: cloudNoise() },
           uWindDir: G.uWindDir,
           uWindStrength: G.uWindStrength,
           uSunDir: G.uSunDir,
@@ -220,6 +223,7 @@ export class Clouds {
       vertexShader: cloudVert, fragmentShader: cloudFrag,
       uniforms: {
         uTime: G.uTime,
+        uCloudNoise: { value: cloudNoise() },
         uWindDir: G.uWindDir,
         uWindStrength: G.uWindStrength,
         uSunDir: G.uSunDir,

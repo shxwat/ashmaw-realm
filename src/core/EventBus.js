@@ -35,4 +35,8 @@ export const EV = {
   PAUSE:        'pause',         // { paused }
   SHOT:         'shot',          // { name }
   FX:           'fx',            // { key, enabled }
+  IGNITE:       'ignite',        // { pos, radius, strength } — set the ground alight
+  ROAR:         'roar',          // { origin }
+  STRIKE:       'strike',        // { from, to, volcanic } — a lightning bolt landed
+  CATACLYSM:    'cataclysm',     // { stage }
 };

@@ -55,9 +55,9 @@ export const TIERS = {
     sparkCount: 280,
     birdCount: 30,
     cloudCount: 38,
-    torchLights: 9,
+    torchLights: 5,
     envResolution: 256,
-    post: { bloom: true, ssao: true, dof: false, godrays: true, grain: true, ca: true, mblur: false, aa: 'fxaa' },
+    post: { bloom: true, ssao: false, dof: false, godrays: true, grain: true, ca: false, mblur: false, aa: 'fxaa' },
   },
   high: {
     label: 'HIGH',
@@ -83,7 +83,7 @@ export const TIERS = {
     sparkCount: 420,
     birdCount: 44,
     cloudCount: 52,
-    torchLights: 14,
+    torchLights: 6,
     envResolution: 256,
     post: { bloom: true, ssao: false, dof: false, godrays: true, grain: true, ca: false, mblur: false, aa: 'smaa' },
   },
@@ -134,7 +134,7 @@ export function detectTier() {
   const strong = /rtx|radeon rx (6|7|9)|apple m[1-9] (pro|max|ultra)|arc a7/.test(gpu);
   const weak   = /intel.*(hd|uhd) graphics|mali|adreno|powervr/.test(gpu);
 
-  if (strong && cores >= 8) return 'ultra';
+  if (strong && cores >= 8) return 'high';
   if (weak || cores <= 4 || mem <= 4) return 'low';
   return cores >= 8 ? 'high' : 'medium';
 }

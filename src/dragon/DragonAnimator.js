@@ -202,6 +202,8 @@ export class DragonAnimator {
     tl.to(this.p, { duration: 1.1, ease: 'power2.inOut', mouthOpen: 0.55 });
     tl.to(this.p, { duration: 0.7, mouthOpen: 0, charge: 0, neckLook: 0.25 });
     bus.emit(EV.SHAKE, { amplitude: 0.35, duration: 1.4, frequency: 9 });
+    // The wave leaves the jaws as they hit full gape.
+    tl.call(() => bus.emit(EV.ROAR, { origin: this.pos.clone() }), null, 0.35);
     return tl;
   }
 

@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import { WIND_GLSL } from '../shaders/lib/wind.glsl.js';
 import { NOISE_GLSL, AX_GLOBALS } from '../shaders/lib/noise.glsl.js';
+import { makeCanopyAtlas } from './CanopyAtlas.js';
 import { G } from './GlobalUniforms.js';
 
 /* ── injections ──────────────────────────────────────────────────────── */
@@ -30,6 +31,7 @@ export function injectWind(mat, { flexExpr = 'aFlex', freq = 1.0, amp = 1.0 } = 
     Object.assign(shader.uniforms, {
       uTime: G.uTime, uWindDir: G.uWindDir,
       uWindStrength: G.uWindStrength, uGustPhase: G.uGustPhase,
+      uShockwave: G.uShockwave, uRoarWave: G.uRoarWave,
       uWindFreq: mat.userData.wind.freq,
       uWindAmp: mat.userData.wind.amp,
     });
@@ -113,7 +115,9 @@ export function injectAmbient(mat, {
           wpx = instanceMatrix * wpx;
         #endif
         vWPos_x = (modelMatrix * wpx).xyz;
-        vWNrm_x = normalize(mat3(modelMatrix) * objectNormal);
+        // transformedNormal already includes inverse scale, instance rotation,
+        // and the model normal matrix. Bring it back from view to world space.
+        vWNrm_x = normalize(transformedNormal * mat3(viewMatrix));
       `);
 
     shader.fragmentShader = shader.fragmentShader
@@ -127,16 +131,20 @@ export function injectAmbient(mat, {
       `)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         {
-          vec3 nW = normalize(vWNrm_x);
-          vec3 ref = abs(nW.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-          vec3 tW = normalize(cross(ref, nW));
-          vec3 bW = normalize(cross(nW, tW));
-          vec3 p = vWPos_x * uMicroScale;
-          float h0 = fbm(p, 4);
-          float hx = fbm(p + tW * 0.42, 4) - h0;
-          float hy = fbm(p + bW * 0.42, 4) - h0;
-          vec3 pertW = normalize(nW - (tW * hx + bW * hy) * uMicroNormal * 18.0);
-          normal = normalize(normal + mat3(viewMatrix) * (pertW - nW));
+          if (uMicroNormal > 0.025) {
+          // One height sample and screen derivatives replace three 4-octave
+          // samples. Surface gradients work on walls, roofs and rotated instances.
+          vec3 nW = normalize(normal * mat3(viewMatrix));
+          vec3 dpX = dFdx(vWPos_x), dpY = dFdy(vWPos_x);
+          float h = fbm(vWPos_x * uMicroScale, 3);
+          vec3 rX = cross(dpY, nW), rY = cross(nW, dpX);
+          float det = dot(dpX, rX);
+          vec3 grad = (dFdx(h) * rX + dFdy(h) * rY)
+                    * sign(det) / max(abs(det), 1e-6);
+          float fade = 1.0 - smoothstep(90.0, 650.0, length(cameraPosition - vWPos_x));
+          vec3 pertW = normalize(nW - grad * uMicroNormal * 3.0 * fade);
+          normal = normalize(mat3(viewMatrix) * pertW);
+          }
         }
       `)
       // Albedo-stage effects.
@@ -148,7 +156,7 @@ export function injectAmbient(mat, {
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.30, 0.285, 0.28), clamp(ash, 0.0, 0.85));
 
           float slopeGrime = smoothstep(0.18, 0.82, 1.0 - up);
-          float cavities = 1.0 - smoothstep(0.25, 0.82, fbm(vWPos_x * (uMicroScale * 0.70), 4));
+          float cavities = 1.0 - smoothstep(0.28, 0.72, grit);
           diffuseColor.rgb *= 1.0 - cavities * slopeGrime * uGrimeAmount * 0.28;
 
           float wet = uWetness * uWetAmount;
@@ -178,7 +186,7 @@ export function injectAmbient(mat, {
   };
 
   const key = mat.customProgramCacheKey?.bind(mat);
-  mat.customProgramCacheKey = () => `amb_${key ? key() : mat.type}`;
+  mat.customProgramCacheKey = () => `amb_v2_${key ? key() : mat.type}`;
   return mat;
 }
 
@@ -233,7 +241,7 @@ export class MaterialLibrary {
 
   _std(name, { map, normalMap, roughnessMap, ...opts } = {}) {
     // Passing undefined for a texture slot makes three warn; omit instead.
-    const params = { envMap: this.env, envMapIntensity: 1.25, ...opts };
+    const params = { envMap: this.env, envMapIntensity: 0.72, ...opts };
     if (map) params.map = map;
     if (normalMap) params.normalMap = normalMap;
     if (roughnessMap) params.roughnessMap = roughnessMap;
@@ -266,8 +274,8 @@ export class MaterialLibrary {
 
     set('stone',   T.stone,   3, { color: 0xb9b0a3, metalness: 0.0, roughness: 0.86, normalScale: new THREE.Vector2(1.55, 1.55), ambient: { microNormal: 0.28, microScale: 0.115, grimeAmount: 0.32 } });
     set('stoneDark', T.stone, 2, { color: 0x7f7b80, metalness: 0.0, roughness: 0.90, normalScale: new THREE.Vector2(1.45, 1.45), ambient: { microNormal: 0.25, microScale: 0.105, grimeAmount: 0.36 } });
-    set('rock',    T.rock,    4, { color: 0x8f8982, metalness: 0.03, roughness: 0.82, normalScale: new THREE.Vector2(1.9, 1.9), ambient: { microNormal: 0.34, microScale: 0.15, grimeAmount: 0.34 } });
-    set('basalt',  T.rock,    2, { color: 0x5f5960, metalness: 0.06, roughness: 0.78, normalScale: new THREE.Vector2(1.75, 1.75), ambient: { microNormal: 0.38, microScale: 0.14, grimeAmount: 0.28 } });
+    set('rock',    T.rock,    4, { color: 0x8f8982, metalness: 0.03, roughness: 0.82, normalScale: new THREE.Vector2(0.85, 0.85), ambient: { microNormal: 0.34, microScale: 0.15, grimeAmount: 0.34 } });
+    set('basalt',  T.rock,    2, { color: 0x5f5960, metalness: 0.06, roughness: 0.78, normalScale: new THREE.Vector2(0.85, 0.85), ambient: { microNormal: 0.38, microScale: 0.14, grimeAmount: 0.28 } });
     set('dirt',    T.dirt,    6, { color: 0xb39773, roughness: 0.92, normalScale: new THREE.Vector2(1.35, 1.35), ambient: { microNormal: 0.18, microScale: 0.11, grimeAmount: 0.22 } });
     set('wood',    T.wood,    2, { color: 0x8c6745, roughness: 0.80, normalScale: new THREE.Vector2(1.35, 1.35), ambient: { microNormal: 0.18, microScale: 0.09, grimeAmount: 0.18 } });
     set('woodDark',T.wood,    3, { color: 0x493223, roughness: 0.86, normalScale: new THREE.Vector2(1.55, 1.55), ambient: { microNormal: 0.22, microScale: 0.10, grimeAmount: 0.24 } });
@@ -291,12 +299,13 @@ export class MaterialLibrary {
 
     // Foliage: double-sided cards with a hint of transmitted light.
     const foliage = this._std('foliage', {
+      map: makeCanopyAtlas(),
       color: 0xffffff,
       roughness: 0.85, metalness: 0.0,
       side: THREE.DoubleSide, vertexColors: true,
-      alphaTest: 0.0,
+      alphaTest: 0.38,
     });
-    injectAmbient(foliage, { ashAmount: 0.7 });
+    // Foliage uses its own baked branch colour; skip masonry micro-shading.
     injectWind(foliage, { flexExpr: 'aFlex', freq: 1.0, amp: 1.0 });
 
     // Grass needs its own wind amplitude: displacement is absolute (metres), so

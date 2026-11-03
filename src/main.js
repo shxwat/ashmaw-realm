@@ -47,6 +47,7 @@ async function boot() {
       bootEl.classList.add('is-gone');
       document.getElementById('hud').hidden = false;
       app.start();
+      app.sound?.start();      // audio may only start inside a user gesture
       setTimeout(() => bootEl.remove(), 1600);
     };
     enterEl.addEventListener('click', enter);
