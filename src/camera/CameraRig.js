@@ -142,6 +142,9 @@ export class CameraRig {
   }
 
   update(dt, { dragon } = {}) {
+    // Let the controller start each frame from the unshaken camera position.
+    this.camera.position.sub(this._shakeOffset);
+    this._shakeOffset.set(0, 0, 0);
     switch (this.mode) {
       case 'orbit':
         this.orbit.update();
@@ -274,10 +277,6 @@ export class CameraRig {
   }
 
   _applyShake(dt) {
-    // Undo last frame's offset so shake never accumulates into drift.
-    this.camera.position.sub(this._shakeOffset);
-    this._shakeOffset.set(0, 0, 0);
-
     this._noiseT += dt;
     const s = this.shake;
     if (s.amp > 0.0001) {
@@ -296,7 +295,7 @@ export class CameraRig {
     }
 
     // Handheld: slow, small, always there. Sells "operator" over "gimbal".
-    if (this.handheld > 0 && this.mode !== 'walk') {
+    if (this.handheld > 0 && this.mode === 'cinematic') {
       const t = this._noiseT;
       const hs = this.handheld;
       this._shakeOffset.x += Math.sin(t * 0.63) * Math.sin(t * 0.21) * hs * 0.42;

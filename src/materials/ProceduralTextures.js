@@ -280,24 +280,20 @@ export function buildTextures() {
   T.stone = forge('stone', {
     size: 256, repeat: 1, normalStrength: 2.0,
     sample: (u, v, n) => {
-      const brick = Math.max(
-        smooth(0.06, 0.16, Math.abs(((v * 6) % 1) - 0.5)),
-        0,
-      );
       const row = Math.floor(v * 6);
-      const off = row % 2 ? 0.5 : 0;
-      const mortarV = 1 - smooth(0.0, 0.055, Math.abs(((v * 6) % 1) - 0.5) * -1 + 0.5);
-      const mortarU = 1 - smooth(0.0, 0.05, Math.min(((u * 4 + off) % 1), 1 - ((u * 4 + off) % 1)));
-      const mortar = Math.max(mortarU, 1 - brick);
+      const uBrick = (u * 4 + (row % 2) * 0.5) % 1;
+      const vBrick = (v * 6) % 1;
+      const joint = Math.min(Math.min(uBrick, 1 - uBrick), Math.min(vBrick, 1 - vBrick) * 0.75);
+      const mortar = 1 - smooth(0.012, 0.045, joint);
       const grain = n.fbm(u * 9, v * 9, 9, 5, 11);
       const spots = n.worley(u * 12, v * 12, 12, 7);
       let base = 0.52 + grain * 0.20 + spots * 0.08;
-      base *= 1 - mortar * 0.35;
+      base *= 1 - mortar * 0.19;
       const moss = Math.max(0, n.fbm(u * 4 + 3, v * 4, 4, 4, 31) - 0.55) * 1.6;
       const r = base * 1.02 - moss * 0.10;
       const g = base * 1.00 - moss * 0.02;
       const b = base * 0.94 - moss * 0.06;
-      const h = (grain * 0.55 + (1 - spots) * 0.2) * (1 - mortar) + mortar * 0.05;
+      const h = 0.18 + grain * 0.22 + (1 - spots) * 0.08 - mortar * 0.09;
       return [r, g, b, h, 0.62 + grain * 0.26 - moss * 0.1];
     },
   });
@@ -480,7 +476,7 @@ export function buildTextures() {
       const f = n.fbm(u * 8, v * 8, 8, 4, 163);
       const wear = Math.max(0, n.fbm(u * 5 + 2, v * 5, 5, 4, 167) - 0.56) * 2.0;
       const base = 0.46 + weave * 0.10 + f * 0.10;
-      return [base * 1.6 - wear * 0.3, base * 0.55, base * 0.42, weave * 0.5 + f * 0.5, 0.78];
+      return [base * 1.25 - wear * 0.16, base * 0.84, base * 0.65, weave * 0.08 + f * 0.22, 0.88];
     },
   });
 

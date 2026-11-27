@@ -20,7 +20,6 @@
  * wide, faint corona.
  */
 import * as THREE from 'three';
-import { gsap } from 'gsap';
 import { bus, EV } from '../core/EventBus.js';
 import { height, canPlant, WORLD } from '../world/Heightfield.js';
 
@@ -41,7 +40,8 @@ const VS = /* glsl */`
     vec4 a = modelViewMatrix * vec4(position, 1.0);
     vec4 b = modelViewMatrix * vec4(aOther, 1.0);
     vec3 d = normalize(b.xyz - a.xyz + 1e-5);
-    vec3 n = normalize(cross(d, normalize(-a.xyz)));
+    vec3 across = cross(d, normalize(-a.xyz));
+    vec3 n = across / max(length(across), 0.0001);
     // Keep a minimum on-screen width so distant bolts don't alias to nothing.
     float w = max(aWidth * uWidthMul, -a.z * 0.0018 * uWidthMul);
     a.xyz += n * aSide * w;
@@ -125,7 +125,7 @@ export class Lightning {
       m.renderOrder = 9;
       this.group.add(m);
     }
-    return { geo, A, core, corona, age: 1e9, life: 0, seed: 0, busy: false };
+    return { geo, A, core, corona, age: 0, life: 0, returnAt: 0, power: 0, busy: false, center: new THREE.Vector3() };
   }
 
   /* ── bolt shape ───────────────────────────────────────────────────── */
@@ -213,29 +213,17 @@ export class Lightning {
     bolt.busy = true;
     bolt.age = 0;
     bolt.life = volcanic ? 0.32 + Math.random() * 0.25 : 0.55 + Math.random() * 0.3;
-    bolt.seed = Math.random() * 100;
+    bolt.returnAt = 0.065 + Math.random() * 0.07;
+    bolt.power = volcanic ? 0.42 : 1.0;
+    bolt.center.copy(from).lerp(to, 0.64);
     const col = volcanic ? new THREE.Color(0.9, 0.72, 1.0) : new THREE.Color(0.72, 0.84, 1.0);
     for (const m of [bolt.core, bolt.corona]) {
       m.material.uniforms.uColor.value.copy(col);
       m.visible = true;
     }
 
-    // Light the world from the strike.
-    if (this.strikeLight) {
-      const L = this.strikeLight;
-      L.position.copy(from).lerp(to, 0.3);
-      const peak = volcanic ? 4 + Math.random() * 4 : 8 + Math.random() * 10;
-      gsap.killTweensOf(L);
-      gsap.timeline()
-        .to(L, { intensity: peak, duration: 0.03, ease: 'none' })
-        .to(L, { intensity: peak * 0.2, duration: 0.06 })
-        .to(L, { intensity: peak * 0.8, duration: 0.03 })
-        .to(L, { intensity: 0, duration: 0.45, ease: 'power2.out' });
-    }
-
     bus.emit(EV.STRIKE, { from: from.clone(), to: to.clone(), volcanic });
     if (!volcanic) {
-      bus.emit(EV.FLASH, { intensity: 0.3, duration: 0.3, color: '#dce8ff' });
       if (ignite && canPlant(to.x, to.z)) {
         bus.emit(EV.IGNITE, { pos: to.clone(), radius: 18, strength: 0.8 });
       }
@@ -290,6 +278,8 @@ export class Lightning {
       }
     }
 
+    let strongest = 0;
+    let source = null;
     for (const b of this.pool) {
       if (!b.busy) continue;
       b.age += dt;
@@ -299,12 +289,24 @@ export class Lightning {
         b.core.visible = b.corona.visible = false;
         continue;
       }
-      // Return strokes: the channel re-brightens two or three times as it decays.
-      const stutter = 0.55 + 0.45 * Math.abs(Math.sin(b.age * 38 + b.seed)) ;
-      const env = (1 - t) * (1 - t) * stutter * (b.age < 0.03 ? b.age / 0.03 : 1);
+      // Return strokes use the same channel and light envelope on the bolt,
+      // nearby surfaces and suspended ash. The cooling afterglow is much dimmer.
+      const first = Math.exp(-b.age / 0.040);
+      const elapsed = b.age - b.returnAt;
+      const second = elapsed < 0 ? 0 : 0.64 * Math.exp(-elapsed / 0.060);
+      const env = Math.min(1, first + second + 0.12 * (1 - t) ** 2);
+      if (env * b.power > strongest) {
+        strongest = env * b.power;
+        source = b;
+      }
       for (const m of [b.core, b.corona]) {
         m.material.uniforms.uIntensity.value = m.material.userData.base * env;
       }
+    }
+    this.flash = strongest;
+    if (this.strikeLight) {
+      if (source) this.strikeLight.position.copy(source.center);
+      this.strikeLight.intensity = strongest * 12500;
     }
   }
 

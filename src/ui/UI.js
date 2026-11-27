@@ -6,7 +6,7 @@
  * app and listens for events. Keyboard and pointer share the same command set.
  */
 import { bus, EV } from '../core/EventBus.js';
-import { WEATHER_KEYS } from '../weather/WeatherSystem.js';
+import { MOOD_KEYS as WEATHER_KEYS } from '../core/App.js';
 
 export class UI {
   constructor(app) {
@@ -58,9 +58,10 @@ export class UI {
     // slider's extremes were unusable. Map the travel onto dawn → dusk → deep
     // evening instead; night is still reachable via the Moonlight preset.
     this.todEl?.addEventListener('input', () => {
-      const t = UI.sliderToTod(parseFloat(this.todEl.value));
+      const t = parseFloat(this.todEl.value);
       app.setTimeOfDay(t);
       this._writeClock(t);
+      for (const b of document.querySelectorAll('#wxChips [data-wx]')) b.classList.remove('is-on');
     });
 
     document.getElementById('pauseBtn')?.addEventListener('click', () => app.togglePause());
@@ -71,7 +72,7 @@ export class UI {
   static todToSlider(t) { return Math.min(1, Math.max(0, (t - 0.22) / 0.64)); }
 
   _writeClock(t) {
-    const mins = Math.round(t * 24 * 60);
+    const mins = Math.round((15.5 + t * 6.5) * 60);
     const h = String(Math.floor(mins / 60) % 24).padStart(2, '0');
     const m = String(mins % 60).padStart(2, '0');
     if (this.todReadout) this.todReadout.textContent = `${h}:${m}`;
@@ -81,7 +82,7 @@ export class UI {
 
   _wireKeys() {
     const app = this.app;
-    const modes = ['cinematic', 'orbit', 'follow', 'free', 'walk'];
+    const modes = ['cinematic', 'orbit', 'follow', 'free'];
 
     window.addEventListener('keydown', (e) => {
       // Don't steal keys while the walk controller has the pointer.
@@ -91,7 +92,7 @@ export class UI {
       // frame loop hadn't started (Q played the whole Cataclysm unseen).
       if (!app.started) return;
       switch (e.code) {
-        case 'Digit1': case 'Digit2': case 'Digit3': case 'Digit4': case 'Digit5': {
+        case 'Digit1': case 'Digit2': case 'Digit3': case 'Digit4': {
           const i = Number(e.code.slice(-1)) - 1;
           app.setCameraMode(modes[i]);
           this._syncChip('#camChips', 'cam', modes[i]);
@@ -103,11 +104,10 @@ export class UI {
         case 'KeyT': app.action('takeoff'); break;
         case 'KeyR': app.action('roar'); break;
         case 'KeyE': app.action('erupt'); break;
-        case 'KeyQ': app.action('cataclysm'); break;
         case 'KeyB': app.action('lightning'); break;
         case 'KeyM': app.action('mute'); break;
         case 'KeyX': {
-          const i = (WEATHER_KEYS.indexOf(app.weather.key) + 1) % WEATHER_KEYS.length;
+          const i = (WEATHER_KEYS.indexOf(app.moodKey) + 1) % WEATHER_KEYS.length;
           app.setWeather(WEATHER_KEYS[i]);
           this._syncChip('#wxChips', 'wx', WEATHER_KEYS[i]);
           break;
@@ -148,7 +148,7 @@ export class UI {
     // scales the renderer; it just has no HUD to reflect into.
 
     bus.on(EV.TIME_OF_DAY, ({ t }) => {
-      if (this.todEl && document.activeElement !== this.todEl) this.todEl.value = String(UI.todToSlider(t));
+      if (this.todEl && document.activeElement !== this.todEl) this.todEl.value = String(t);
       this._writeClock(t);
     });
 

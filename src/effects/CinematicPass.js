@@ -5,8 +5,6 @@
  * In order:
  *   god rays        radial occlusion-aware blur from the sun's screen position,
  *                   masked by luminance so only the bright sky streaks
- *   heat distortion two-octave noise refraction inside a world-projected radius
- *                   around the dragon's fire / the volcano vent
  *   motion blur     directional smear along the camera's screen-space velocity
  *   chromatic ab.   radial channel separation, zero at centre
  *   lens dirt       screen-space grime lit by the frame's own bloom energy
@@ -30,12 +28,6 @@ export const CinematicShader = {
     uGodRays:      { value: 0.16 },
     uGodDecay:     { value: 0.96 },
 
-    uHeatCenter:   { value: new THREE.Vector2(0.5, 0.5) },
-    uHeatStrength: { value: 0.0 },
-    uHeatRadius:   { value: 0.35 },
-    uHeat2Center:  { value: new THREE.Vector2(0.5, 0.5) },
-    uHeat2Strength:{ value: 0.0 },
-
     uMotion:       { value: new THREE.Vector2(0, 0) },
     uMotionAmount: { value: 0.5 },
 
@@ -54,7 +46,6 @@ export const CinematicShader = {
     uHalation:     { value: 0.5 },
 
     // pressure-wave refraction: xy screen centre, z radius (uv-y units), w strength
-    uRipple:       { value: new THREE.Vector4(0.5, 0.5, 0, 0) },
   },
 
   vertexShader: /* glsl */`
@@ -78,12 +69,6 @@ export const CinematicShader = {
     uniform float uGodRays;
     uniform float uGodDecay;
 
-    uniform vec2  uHeatCenter;
-    uniform float uHeatStrength;
-    uniform float uHeatRadius;
-    uniform vec2  uHeat2Center;
-    uniform float uHeat2Strength;
-
     uniform vec2  uMotion;
     uniform float uMotionAmount;
 
@@ -99,7 +84,6 @@ export const CinematicShader = {
     uniform vec3  uShadowTint;
     uniform vec3  uHighlightTint;
     uniform float uHalation;
-    uniform vec4  uRipple;
 
     ${NOISE_GLSL}
 
@@ -109,44 +93,8 @@ export const CinematicShader = {
       vec2 uv = vUv;
       float aspect = uResolution.x / max(uResolution.y, 1.0);
 
-      // ── pressure wave ──────────────────────────────────────────────
-      // A thin lens ring: the air just inside the front is compressed, so it
-      // bends light outward; just behind it, rarefied, inward. That sign flip
-      // across the band is what reads as a *wave* rather than a blur.
-      if (uRipple.w > 0.001) {
-        vec2 d = (uv - uRipple.xy) * vec2(aspect, 1.0);
-        float r = length(d);
-        float x = (r - uRipple.z) / max(uRipple.z * 0.16 + 0.015, 0.02);
-        float lens = x * exp(-x * x * 1.4);
-        uv -= (d / max(r, 1e-4)) / vec2(aspect, 1.0) * lens * uRipple.w * 0.03;
-      }
-
-      // ── heat distortion ────────────────────────────────────────────
-      vec2 heatUv = uv;
-      if (uHeatStrength > 0.001) {
-        vec2 d = (uv - uHeatCenter) * vec2(aspect, 1.0);
-        float m = 1.0 - smoothstep(0.0, uHeatRadius, length(d));
-        if (m > 0.0) {
-          float n1 = snoise(vec3(uv * 14.0, uTime * 2.4));
-          float n2 = snoise(vec3(uv * 34.0 + 7.0, uTime * 4.1));
-          vec2 off = vec2(n1, n2) * 0.010 * uHeatStrength * m * m;
-          // Rising shimmer: bias upward, because hot air goes up.
-          off.y += 0.004 * uHeatStrength * m * n1;
-          heatUv += off;
-        }
-      }
-      if (uHeat2Strength > 0.001) {
-        vec2 d = (uv - uHeat2Center) * vec2(aspect, 1.0);
-        float m = 1.0 - smoothstep(0.0, 0.5, length(d));
-        if (m > 0.0) {
-          float n1 = snoise(vec3(uv * 9.0, uTime * 1.1));
-          float n2 = snoise(vec3(uv * 21.0 + 3.0, uTime * 1.9));
-          heatUv += vec2(n1, n2 + 0.6) * 0.006 * uHeat2Strength * m * m;
-        }
-      }
-
       // ── chromatic aberration + motion blur, in one gather ──────────
-      vec2 fromCenter = heatUv - 0.5;
+      vec2 fromCenter = uv - 0.5;
       float rad = length(fromCenter);
       vec2 caOff = fromCenter * rad * 0.0055 * uChroma;
 
@@ -156,7 +104,7 @@ export const CinematicShader = {
 
       vec3 col;
       if (uMotionAmount < 0.001 && uChroma < 0.001) {
-        col = texture2D(tDiffuse, heatUv).rgb;
+        col = texture2D(tDiffuse, uv).rgb;
       } else {
       col = vec3(0.0);
       const int TAPS = 5;
@@ -164,7 +112,7 @@ export const CinematicShader = {
       for (int i = 0; i < TAPS; i++) {
         float f = (float(i) / float(TAPS - 1)) - 0.5;         // -0.5..0.5
         float w = 1.0 - abs(f) * 0.6;
-        vec2 base = heatUv + mb * f;
+        vec2 base = uv + mb * f;
         col.r += texture2D(tDiffuse, base + caOff).r * w;
         col.g += texture2D(tDiffuse, base).g * w;
         col.b += texture2D(tDiffuse, base - caOff).b * w;

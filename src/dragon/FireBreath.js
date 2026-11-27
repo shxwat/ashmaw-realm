@@ -181,7 +181,7 @@ void main(){
   float r = length(uv);
   float core = 1.0 - smoothstep(0.0, 0.22, r);
   float halo = 1.0 - smoothstep(0.1, 0.5, r);
-  float flick = 0.5 + 0.5 * sin(uTime * (30.0 + vSeed * 40.0) + vSeed * 90.0);
+  float flick = 0.84 + 0.16 * sin(uTime * (6.0 + vSeed * 9.0) + vSeed * 90.0);
   float fade = (1.0 - vT) * (1.0 - vT);
   float a = (core + halo * 0.5) * fade * flick * uActive;
   if (a < 0.01) discard;
@@ -203,6 +203,7 @@ export class FireBreath {
     this.origin = new THREE.Vector3();
     this.dir = new THREE.Vector3(0, 0, -1);
     this.length = 150;
+    this.reach = 0;
 
     this.jet = this._buildJet(settings);
     this.sparks = this._buildSparks(settings);
@@ -394,6 +395,7 @@ export class FireBreath {
     this.group.visible = true;
     this.age = 0;
     this.duration = duration;
+    this.reach = 0;
     this.length = length;
     this.origin.copy(origin);
     this.dir.copy(dir).normalize();
@@ -424,6 +426,7 @@ export class FireBreath {
   update(dt, camera) {
     if (!this.group.visible) return;
     this.age += dt;
+    this.reach = Math.min(this.length, this.age * 165);
 
     // Envelope: fast attack, sustain, soft release.
     const a = smoothstep(0, 0.22, this.age);
@@ -478,11 +481,11 @@ export class FireBreath {
     }
 
     // ── lights ───────────────────────────────────────────────────────
-    const flick = 0.82 + 0.18 * Math.sin(G.uTime.value * 31);
+    const flick = 0.92 + 0.05 * Math.sin(G.uTime.value * 13) + 0.03 * Math.sin(G.uTime.value * 21);
     this.mouthLight.position.copy(this.origin);
     this.mouthLight.intensity = 420 * this.active * flick;
 
-    const mid = this.origin.clone().addScaledVector(this.dir, this.length * 0.45);
+    const mid = this.origin.clone().addScaledVector(this.dir, this.reach * 0.45);
     this.jetLight.position.copy(mid);
     this.jetLight.intensity = 950 * this.active * flick;
 
@@ -492,7 +495,7 @@ export class FireBreath {
   }
 
   _raycastGround() {
-    const step = this.length / 14;
+    const step = this.reach / 14;
     const p = new THREE.Vector3();
     for (let i = 1; i <= 14; i++) {
       p.copy(this.origin).addScaledVector(this.dir, step * i);

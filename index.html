@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <title>ASHMAW — Realm of the Emberwyrm</title>
-<meta name="description" content="A cinematic real-time WebGL fantasy: a volcanic kingdom ruled by a giant dragon." />
+<meta name="description" content="A real-time volcanic island and its dragon, raymarched in the browser. No models, no textures." />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E" />
 <link rel="stylesheet" href="./styles/ui.css" />
 <script type="importmap">
@@ -58,7 +58,7 @@
       <span class="brand__mark">◆</span>
       <span class="brand__name">ASHMAW</span>
       <span class="brand__div">/</span>
-      <span class="brand__sub" id="regionName">The Emberwyrm's Caldera</span>
+      <span class="brand__sub" id="regionName">Ashmaw</span>
     </div>
   </header>
 
@@ -70,25 +70,21 @@
         <button class="chip" data-cam="orbit">Orbit</button>
         <button class="chip" data-cam="follow">Follow Dragon</button>
         <button class="chip" data-cam="free">Free Flight</button>
-        <button class="chip" data-cam="walk">Walk Village</button>
       </div>
     </div>
 
     <div class="panel">
-      <h2 class="panel__h">Weather &amp; Sky</h2>
+      <h2 class="panel__h">Light</h2>
       <div class="chips" id="wxChips">
-        <button class="chip is-on" data-wx="sunset">Sunset</button>
-        <button class="chip" data-wx="sunny">Sunny</button>
-        <button class="chip" data-wx="night">Moonlight</button>
-        <button class="chip" data-wx="storm">Storm</button>
-        <button class="chip" data-wx="rain">Rain</button>
-        <button class="chip" data-wx="fog">Heavy Fog</button>
-        <button class="chip" data-wx="ashstorm">Ash Storm</button>
-        <button class="chip" data-wx="eruption">Eruption</button>
+        <button class="chip is-on" data-wx="golden">Golden Hour</button>
+        <button class="chip" data-wx="dusk">Dusk</button>
+        <button class="chip" data-wx="blue">Blue Hour</button>
+        <button class="chip" data-wx="night">Night</button>
+        <button class="chip" data-wx="ashfall">Ashfall</button>
       </div>
       <label class="slider">
-        <span>Time of day <b id="todReadout">16:26</b></span>
-        <input id="tod" type="range" min="0" max="1" step="0.001" value="0.727" />
+        <span>Time of day <b id="todReadout">20:07</b></span>
+        <input id="tod" type="range" min="0" max="1" step="0.001" value="0.52" />
       </label>
     </div>
 
@@ -101,7 +97,6 @@
         <button class="chip chip--act" data-act="roar">Roar</button>
         <button class="chip chip--act" data-act="lightning">Call Lightning</button>
         <button class="chip chip--act chip--danger" data-act="erupt">Erupt Volcano</button>
-        <button class="chip chip--cataclysm" data-act="cataclysm">Cataclysm</button>
         <button class="chip is-on" data-act="mute">Sound On</button>
       </div>
       <p class="panel__note" id="dragonState">State — circling</p>
@@ -124,8 +119,8 @@
 
   <footer class="hud__bottom">
     <div class="keys" id="keys">
-      <kbd>1–5</kbd> camera <kbd>C</kbd> cinematic <kbd>F</kbd> fire <kbd>L</kbd> land <kbd>T</kbd> take&nbsp;off
-      <kbd>E</kbd> erupt <kbd>B</kbd> lightning <kbd>Q</kbd> cataclysm <kbd>M</kbd> sound <kbd>X</kbd> weather <kbd>Space</kbd> pause <kbd>H</kbd> ui <kbd>WASD</kbd> move
+      <kbd>1–4</kbd> camera <kbd>C</kbd> cinematic <kbd>F</kbd> fire <kbd>L</kbd> land <kbd>T</kbd> take&nbsp;off
+      <kbd>E</kbd> erupt <kbd>B</kbd> lightning <kbd>M</kbd> sound <kbd>X</kbd> light <kbd>Space</kbd> pause <kbd>H</kbd> ui <kbd>WASD</kbd> move
     </div>
     <button class="ghost" id="pauseBtn">⏸ Pause</button>
   </footer>

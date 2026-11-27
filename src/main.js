@@ -20,10 +20,12 @@ async function boot() {
   setProgress(0.04, 'Summoning WebGL…');
 
   // ── capability gate ────────────────────────────────────────────────
-  const probe = document.createElement('canvas');
-  const gl = probe.getContext('webgl2') || probe.getContext('webgl');
-  if (!gl) {
-    statusEl.innerHTML = 'This realm needs WebGL.<br>Try a recent Chrome, Edge, Firefox or Safari.';
+  const canvas = document.getElementById('stage');
+  const context = canvas.getContext('webgl2', {
+    alpha: false, antialias: false, depth: true, stencil: false, powerPreference: 'high-performance',
+  });
+  if (!context) {
+    statusEl.innerHTML = 'This realm needs WebGL 2.<br>Try a recent Chrome, Edge, Firefox or Safari.';
     return;
   }
 
@@ -32,7 +34,7 @@ async function boot() {
     const { App } = await import('./core/App.js');
 
     const app = new App({
-      canvas: document.getElementById('stage'),
+      canvas, context,
       onProgress: setProgress,
     });
 

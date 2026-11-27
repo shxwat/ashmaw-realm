@@ -1,102 +1,89 @@
 /**
- * Eruption sequence — the set piece.
+ * The eruption.
  *
- * This class is the *conductor*: the volcano owns its own particles, the weather
- * owns the sky, the village owns its lights. Eruption just fires them in the
- * right order with the right timing, which is the only way a multi-system event
- * ever feels composed rather than simultaneous.
+ * At rest the mountain fumes: a thin column, a dull throat. Triggered, it runs
+ * a paroxysm in four movements — a tremor, the blast and its pressure front,
+ * a sustained column that climbs to three kilometres and fills with lightning,
+ * and a long decay back to fuming.
  *
- * Beat sheet
- *  0.0  ground rumble, birds scatter, village lights gutter
- *  1.2  detonation: flash, shockwave ring, camera slam, bombs launch
- *  1.6  dragon reacts — breaks its orbit, climbs away, roars
- *  3.0  weather crossfades to ERUPTION (sky goes red, ash load triples)
- *  8.0  sustained column; lava surge in every channel
- * 16.0  decay begins
- * 26.0  settle back to an ash storm — the world stays changed
+ * It owns no geometry. It drives a handful of uniforms on the realm renderer
+ * and emits events; the camera shake, the screen flash and the sound all hang
+ * off those.
  */
-import * as THREE from 'three';
 import { gsap } from 'gsap';
 import { bus, EV } from '../core/EventBus.js';
-import { WORLD } from '../world/Heightfield.js';
+
+const REST = { erupt: 0.14, height: 1500, density: 0.55, lava: 1.0 };
 
 export class Eruption {
-  constructor({ volcano, weather, village, dragon, lava, rig, lightning }) {
+  constructor({ realm, lightning }) {
+    this.realm = realm;
     this.lightning = lightning;
-    this.volcano = volcano;
-    this.weather = weather;
-    this.village = village;
-    this.dragon = dragon;
-    this.lava = lava;
-    this.rig = rig;
-
+    this.s = { ...REST, shockR: 0, shockK: 0 };
     this.active = false;
-    this.disturbance = 0;   // 0..1, read by the village for light flicker
-    this._boost = { v: 0 };
-    this._storm = { v: 0 };   // volcanic-lightning rate in the plume
+    this.lavaTravel = 0;
+    this.plumeTravel = 0;
+    this.lavaFront = -1;
+    this._tl = null;
+    this._apply();
   }
+
+  /** 0 at rest … 1 at full paroxysm. Drives rumble, exposure and the under-glow. */
+  get surge() { return Math.max(0, (this.s.erupt - REST.erupt) / (1 - REST.erupt)); }
+  get disturbance() { return this.surge; }
 
   trigger() {
     if (this.active) return;
     this.active = true;
-
+    const s = this.s, vent = this.realm.vent;
     const tl = gsap.timeline({ onComplete: () => { this.active = false; } });
 
-    // ── 0.0 — the warning ────────────────────────────────────────────
+    // 1. Tremor.
+    tl.call(() => bus.emit(EV.SHAKE, { amplitude: 0.5, duration: 1.6, frequency: 7 }));
+    tl.to(s, { erupt: 0.3, lava: 1.25, duration: 1.5, ease: 'power2.in' });
+
+    // 2. Blast.
     tl.call(() => {
-      bus.emit(EV.SHAKE, { amplitude: 0.5, duration: 1.4, frequency: 7 });
-      this.weather.lockTimeOfDay(true);
+      this.lavaFront = 0;
+      bus.emit(EV.ERUPTION, { stage: 'blast', pos: vent.clone() });
+      bus.emit(EV.SHAKE, { amplitude: 2.4, duration: 7.5, frequency: 22 });
+      this.lightning?.setVolcanic(1.5, vent.clone().setY(vent.y + 260));
     });
-    tl.to(this, { disturbance: 0.75, duration: 1.2, ease: 'power2.in' }, 0);
+    tl.to(s, { erupt: 1, density: 0.95, lava: 1.7, duration: 1.1, ease: 'power3.out' }, '>');
+    tl.fromTo(s, { shockR: 40, shockK: 1 },
+      { shockR: 4200, shockK: 0, duration: 11, ease: 'none' }, '<');
 
-    // ── 1.2 — detonation ─────────────────────────────────────────────
+    // 3. The column climbs.
+    tl.to(s, { height: 3100, duration: 15, ease: 'power2.out' }, '<');
+    tl.call(() => bus.emit(EV.SHAKE, { amplitude: 0.7, duration: 9, frequency: 12 }), null, '<4');
+
+    // 4. Decay.
+    tl.to(s, { erupt: 0.5, lava: 1.3, duration: 12, ease: 'sine.inOut' }, '>4');
+    tl.call(() => this.lightning?.setVolcanic(0.5));
+    tl.to(s, { erupt: REST.erupt, density: REST.density, lava: REST.lava, height: REST.height,
+      duration: 22, ease: 'sine.inOut' });
     tl.call(() => {
-      this.volcano.erupt();
-      bus.emit(EV.FLASH, { intensity: 0.7, duration: 0.9, color: '#ffd7a8' });
-    }, null, 1.2);
-
-    // ── 1.6 — the dragon reacts ──────────────────────────────────────
-    tl.call(() => {
-      this.dragon.animator.roar();
-      // Break away from the volcano and climb.
-      this.dragon.animator.circle({
-        center: new THREE.Vector3(WORLD.village.x, 0, WORLD.village.z),
-        radius: 520, altitude: 470, speed: 74,
-      });
-    }, null, 1.9);
-
-    // ── 2.4 — the column charges up: volcanic lightning ──────────────
-    // Ash grinding against ash in the plume separates charge exactly like a
-    // thundercloud. Builds fast, peaks with the column, outlasts the fountain.
-    tl.to(this._storm, { v: 1.6, duration: 3, ease: 'power2.in' }, 2.4);
-    tl.to(this._storm, { v: 0.5, duration: 8, ease: 'sine.inOut' }, 12);
-    tl.to(this._storm, { v: 0, duration: 6 }, 22);
-
-    // ── 3.0 — the sky turns ──────────────────────────────────────────
-    tl.call(() => this.weather.apply('eruption', 4.5), null, 3.0);
-    tl.to(this._boost, { v: 1, duration: 5, ease: 'power2.out' }, 2.0);
-
-    // ── sustained column ─────────────────────────────────────────────
-    tl.to(this, { disturbance: 0.35, duration: 6, ease: 'sine.inOut' }, 3.5);
-
-    // ── decay ────────────────────────────────────────────────────────
-    tl.to(this._boost, { v: 0.25, duration: 9, ease: 'sine.inOut' }, 16);
-    tl.to(this, { disturbance: 0, duration: 6 }, 18);
-    tl.call(() => {
-      // The world doesn't go back to normal — it settles into ash.
-      this.weather.apply('ashstorm', 7);
-      this.weather.lockTimeOfDay(false);
-      bus.emit(EV.ERUPTION, { stage: 'settled' });
-    }, null, 26);
-    tl.to(this._boost, { v: 0, duration: 8 }, 26);
-
+      this.lavaFront = -1;
+      this.lightning?.setVolcanic(0);
+      bus.emit(EV.ERUPTION, { stage: 'end' });
+    });
     this._tl = tl;
-    return tl;
+  }
+
+  _apply() {
+    const U = this.realm.U, s = this.s;
+    U.uErupt.value = s.erupt;
+    U.uLavaPower.value = s.lava;
+    U.uLavaTravel.value = this.lavaTravel;
+    U.uPlumeTravel.value = this.plumeTravel;
+    U.uLavaFront.value = this.lavaFront;
+    U.uPlume.value.set(s.density, s.height, s.shockR, s.shockK);
   }
 
   update(dt) {
-    this.lightning?.setVolcanic(this._storm.v, this.volcano.vent);
-    this.weather.setEruptionBoost(this._boost.v);
-    this.lava.setSurge(Math.max(this.volcano.surge, this._boost.v * 0.45));
+    this.plumeTravel += (7.0 + this.s.erupt * 22.0) * dt;
+    this.lavaTravel += (2.1 + this.surge * 15.0) * dt;
+    if (this.lavaFront >= 0) this.lavaFront += (11.0 + this.surge * 31.0) * dt;
+    this._apply();
   }
 }

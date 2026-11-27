@@ -14,20 +14,31 @@
  */
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { Pass } from 'three/addons/postprocessing/Pass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
-import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { CinematicShader } from './CinematicPass.js';
-import { worldToScreen, isInFrontOf, clamp, damp, smoothstep } from '../utils/MathX.js';
+import { worldToScreen, isInFrontOf, damp, smoothstep } from '../utils/MathX.js';
 import { G } from '../materials/GlobalUniforms.js';
 
+/** The realm renders world + meshes + media straight into the composer's buffer. */
+class RealmPass extends Pass {
+  constructor(realm, scene, camera) {
+    super();
+    this.realm = realm; this.scene = scene; this.camera = camera;
+    this.needsSwap = true;
+  }
+  render(renderer, writeBuffer /*, readBuffer, dt */) {
+    this.realm.render(this.camera, this.scene, this.renderToScreen ? null : writeBuffer);
+  }
+}
+
 export class PostFX {
-  constructor(renderer, scene, camera, settings, materials) {
+  constructor(renderer, scene, camera, settings, materials, realm) {
+    this.realm = realm;
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
@@ -48,7 +59,7 @@ export class PostFX {
     const size = renderer.getSize(new THREE.Vector2());
     const pr = renderer.getPixelRatio();
 
-    this.composer?.dispose?.();
+    this.dispose();
     this.composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
       Math.max(1, Math.floor(size.x * pr)),
       Math.max(1, Math.floor(size.y * pr)),
@@ -57,24 +68,9 @@ export class PostFX {
     this.composer.setPixelRatio(pr);
     this.composer.setSize(size.x, size.y);
 
-    this.renderPass = new RenderPass(scene, camera);
+    this.realm.setSize(size.x * pr, size.y * pr);
+    this.renderPass = new RealmPass(this.realm, scene, camera);
     this.composer.addPass(this.renderPass);
-
-    // ── SSAO ─────────────────────────────────────────────────────────
-    this.ssao = new SSAOPass(scene, camera, size.x, size.y);
-    this.ssao.kernelRadius = 12;
-    this.ssao.minDistance = 0.0008;
-    this.ssao.maxDistance = 0.09;
-    this.ssao.output = SSAOPass.OUTPUT.Default;
-    this.ssao.enabled = !!this.enabled.ssao;
-    this.composer.addPass(this.ssao);
-
-    // ── depth of field ───────────────────────────────────────────────
-    this.bokeh = new BokehPass(scene, camera, {
-      focus: 300, aperture: 0.000012, maxblur: 0.004,
-    });
-    this.bokeh.enabled = !!this.enabled.dof;
-    this.composer.addPass(this.bokeh);
 
     // ── bloom ────────────────────────────────────────────────────────
     this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.62, 0.62, 0.72);
@@ -105,15 +101,13 @@ export class PostFX {
 
   applyToggles() {
     const e = this.enabled;
-    this.ssao.enabled = !!e.ssao;
-    this.bokeh.enabled = !!e.dof;
     this.bloom.enabled = !!e.bloom;
     const u = this.cine.material.uniforms;
-    u.uGodRays.value = e.godrays ? 0.16 : 0;
-    u.uGrain.value = e.grain ? 0.24 : 0;
-    u.uChroma.value = e.ca ? 0.24 : 0;
+    u.uGodRays.value = e.godrays ? 0.10 : 0;
+    u.uGrain.value = e.grain ? 0.16 : 0;
+    u.uChroma.value = e.ca ? 0.12 : 0;
     u.uMotionAmount.value = e.mblur ? 0.30 : 0;
-    u.uDirt.value = e.dirt === false ? 0 : 0.045;
+    u.uDirt.value = 0;
   }
 
   set(key, on) {
@@ -125,8 +119,7 @@ export class PostFX {
     const pr = this.renderer.getPixelRatio();
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
-    this.ssao.setSize(w, h);
-    this.bloom.setSize(w, h);
+    this.realm.setSize(w * pr, h * pr);
     this.cine.material.uniforms.uResolution.value.set(w * pr, h * pr);
     if (this.aa.material?.uniforms?.resolution) {
       this.aa.material.uniforms.resolution.value.set(1 / (w * pr), 1 / (h * pr));
@@ -161,46 +154,8 @@ export class PostFX {
       );
       const target = inFront ? (1 - smoothstep(0, 0.55, off)) * (ctx.mood?.godRays ?? 1) : 0;
       u.uSunVisible.value = damp(u.uSunVisible.value, target, 0.0001, dt);
-    }
-
-    // ── heat distortion follows the fire and the vent ────────────────
-    if (ctx.fireWorld && ctx.fireStrength > 0.001) {
-      const uv = worldToScreen(ctx.fireWorld, this.camera, new THREE.Vector2());
-      u.uHeatCenter.value.copy(uv);
-      const dist = this.camera.position.distanceTo(ctx.fireWorld);
-      u.uHeatRadius.value = clamp(9000 / Math.max(dist, 60) * 0.06, 0.12, 0.7);
-      u.uHeatStrength.value = damp(u.uHeatStrength.value, ctx.fireStrength * 1.35, 0.0001, dt);
     } else {
-      u.uHeatStrength.value = damp(u.uHeatStrength.value, 0, 0.0001, dt);
-    }
-    if (ctx.ventWorld) {
-      const uv = worldToScreen(ctx.ventWorld, this.camera, new THREE.Vector2());
-      u.uHeat2Center.value.copy(uv);
-      const inFront = isInFrontOf(ctx.ventWorld, this.camera);
-      u.uHeat2Strength.value = damp(
-        u.uHeat2Strength.value,
-        inFront ? (ctx.ventStrength ?? 0.25) : 0,
-        0.0002, dt,
-      );
-    }
-
-    // ── pressure waves (eruption blast, dragon roar) ─────────────────
-    {
-      let best = null, bestS = 0;
-      for (const w of ctx.waves ?? []) {
-        if (!w || w.radius <= 0 || w.strength <= 0.001) continue;
-        if (!isInFrontOf(w.origin, this.camera)) continue;
-        if (w.strength > bestS) { best = w; bestS = w.strength; }
-      }
-      const R = u.uRipple.value;
-      if (best) {
-        const uv = worldToScreen(best.origin, this.camera, new THREE.Vector2());
-        const dist = Math.max(30, this.camera.position.distanceTo(best.origin));
-        const halfH = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
-        R.set(uv.x, uv.y, best.radius / (2 * dist * halfH), best.strength);
-      } else {
-        R.w = 0;
-      }
+      u.uSunVisible.value = damp(u.uSunVisible.value, 0, 0.0001, dt);
     }
 
     // ── motion blur from camera angular + lateral velocity ───────────
@@ -213,17 +168,6 @@ export class PostFX {
     this._motion.set(delta.dot(right), delta.dot(upV)).multiplyScalar(1 / Math.max(dt, 1e-3));
     u.uMotion.value.lerp(this._motion, 0.35);
     this._prevCamDir.copy(dir);
-
-    // ── autofocus ────────────────────────────────────────────────────
-    if (this.bokeh.enabled && ctx.focusTarget) {
-      const d = this.camera.position.distanceTo(ctx.focusTarget);
-      this._focus = damp(this._focus, d, 0.002, dt);
-      this.bokeh.materialBokeh.uniforms.focus.value = this._focus;
-      // Wider aperture (shallower depth) when close — like a real lens.
-      this.bokeh.materialBokeh.uniforms.aperture.value =
-        clamp(0.000022 * (120 / Math.max(this._focus, 40)), 0.000002, 0.00004);
-      this.bokeh.materialBokeh.uniforms.maxblur.value = ctx.mood?.dofBlur ?? 0.007;
-    }
 
     // ── mood grade ───────────────────────────────────────────────────
     const m = ctx.mood;
@@ -245,5 +189,10 @@ export class PostFX {
 
   render(dt) { this.composer.render(dt); }
 
-  dispose() { this.composer?.dispose?.(); }
+  dispose() {
+    if (!this.composer) return;
+    for (const pass of this.composer.passes) pass.dispose?.();
+    this.composer.dispose();
+    this.composer = null;
+  }
 }

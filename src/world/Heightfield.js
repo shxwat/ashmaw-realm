@@ -123,7 +123,10 @@ function volcanoCone(v, x, z) {
    * the *count* jitter from angle-space noise stops them being evenly spaced.
    */
   const chanJitter = noise.simplex2(Math.cos(ang * 3.0) * 2.2, Math.sin(ang * 3.0) * 2.2);
-  const chanPhase = ang * 7.0 + chanJitter * 0.65;
+  // On the older flanks, erosion follows the edges of overlapping flows.
+  // The channels bend and widen as they descend onto the lower apron.
+  const bend = (d / v.radius) * (0.3 + 0.86 * Math.sin(ang * 2.0 + 0.7));
+  const chanPhase = ang * 7.0 + chanJitter * 0.85 + bend;
   const vee = 1.0 - Math.abs(Math.cos(chanPhase));          // 0 at ridge, 1 in channel
   // Exponent kept just below 1. A sharper cusp (0.55 was tried) has an
   // effectively infinite derivative at the channel floor, and the terrain mesh
@@ -158,7 +161,10 @@ function volcanoCone(v, x, z) {
   const stepH = 16.0;
   const stepVal = Math.sin(h / stepH * Math.PI * 2.0);
   const terrace = smoothstep(-0.2, 0.6, stepVal) * 1.2 * smoothstep(0.2, 0.9, k);
-  h += terrace;
+  const bedrock = noise.fbm2(x * 0.013 + 7.3, z * 0.013, 3);
+  h += terrace + bedrock * 15 * flank;
+  h += 38 * Math.exp(-((x - v.x + 175) ** 2 / 16500 + (z - v.z - 40) ** 2 / 39000)) * flank;
+  h -= 20 * Math.exp(-((x - v.x - 140) ** 2 / 25000 + (z - v.z - 96) ** 2 / 18000)) * flank;
 
   // 4. Parasitic Flank Vent (Cinder Cone on shoulder)
   if (v === WORLD.volcano) {
@@ -185,7 +191,9 @@ function volcanoCone(v, x, z) {
      * that LAVA_PATH already runs from the crater, so the geology agrees with
      * the molten river leaving it.
      */
-    const BREACH_DIR = -0.9;
+    const BREACH_DIR = v === WORLD.volcano
+      ? Math.atan2(LAVA_PATH[1][1] - v.z, LAVA_PATH[1][0] - v.x)
+      : -0.9;
     let dA = ang - BREACH_DIR;
     dA = Math.atan2(Math.sin(dA), Math.cos(dA));            // wrap to [-π, π]
     const breach = Math.exp(-Math.pow(dA / 0.62, 2));       // 1 inside the notch
@@ -219,20 +227,34 @@ function volcanoCone(v, x, z) {
 
 /** Eastern escarpment — the cliff wall the waterfall pours off. */
 function escarpment(x, z) {
-  const edge = 560 + noise.simplex2(z * 0.0035, 11.7) * 70 + noise.simplex2(z * 0.011, 4.2) * 22;
-  const t = smoothstep(edge - 46, edge + 90, x);
-  const top = 210 + noise.fbm2(x * 0.004, z * 0.004, 4) * 70;
-  // Notch where the river cuts through, so the falls have a spout.
+  const fallsDist = Math.abs(z - WORLD.falls.z);
+  const worn = smoothstep(32, 125, fallsDist);
+  // A narrow, hard sill feeds the waterfall. Away from the notch, a broader
+  // talus apron meets an upper basalt bench at a different inclination.
+  const lip = 560 + noise.simplex2(z * 0.0035, 11.7) * 70 + noise.simplex2(z * 0.011, 4.2) * 22;
+  const outcrop = 560 + noise.simplex2(z * 0.0025, 11.7) * 48 + noise.simplex2(z * 0.006, 4.2) * 13;
+  const edge = lerp(lip, outcrop, worn);
+  const wall = smoothstep(edge - 46, edge + 90, x);
+  const talus = smoothstep(edge - 108, edge + 72, x);
+  const bench = smoothstep(edge + 9, edge + 121, x);
+  const profile = lerp(wall, 0.58 * talus + 0.42 * bench, worn);
+  const top = 210 + noise.fbm2(x * 0.004, z * 0.004, 4) * lerp(70, 48, worn);
   const notch = Math.exp(-Math.pow((z - WORLD.falls.z) / 62, 2)) * smoothstep(edge + 120, edge - 40, x);
-  return t * top * (1 - notch * 0.72);
+  return profile * top * (1 - notch * 0.72);
 }
 
 /** North-west massif: jagged ridges, keeps the horizon interesting. */
 function massif(x, z) {
   const t = smoothstep(-260, -820, z) * smoothstep(240, -520, x);
   if (t <= 0) return 0;
-  const r = noise.ridged2(x * 0.0026 + 3.3, z * 0.0026 - 1.1, 6);
-  return t * (75 + r * 215);
+  // A broad bedrock crest slopes into fractured spurs. Putting the entire
+  // mountain height into six equally steep ridge octaves made every small
+  // outcrop a narrow pinnacle.
+  const bend = noise.simplex2(x * 0.0015 + 3.1, z * 0.0015 + 8.7) * 0.20;
+  const crest = noise.ridged2(x * 0.00195 + 3.3 + bend, z * 0.00225 - 1.1, 3, 2.0, 0.40);
+  const shoulder = noise.fbm2(x * 0.003 + 3.5, z * 0.002 - 1.1, 3);
+  const scree = noise.fbm2(x * 0.009, z * 0.008, 3) * 9;
+  return t * (108 + crest * 129 + shoulder * 42 + scree);
 }
 
 /** A steep-sided mesa for the ruined castle. */
@@ -288,6 +310,21 @@ export function height(x, z) {
 
   // Channels.
   h += carve(LAVA_PATH,  LAVA_WIDTH,  x, z, 20, 7);
+  // Continue the floor of the main vent through its breached rim. A short
+  // downhill spillway connects the pool to the existing channel; otherwise
+  // the lava texture climbs the intact inner wall before reaching the slope.
+  const [ventX, ventZ] = LAVA_PATH[0];
+  const [rimX, rimZ] = LAVA_PATH[1];
+  const fromVent = z - ventZ;
+  if (fromVent > 0 && z < rimZ) {
+    const u = fromVent / (rimZ - ventZ);
+    const axisX = lerp(ventX, rimX, u);
+    const channel = 1 - smoothstep(8, 29, Math.abs(x - axisX));
+    const throat = WORLD.volcano.height - WORLD.volcano.craterDepth - 2;
+    const grade = throat - fromVent * 0.16;
+    h = lerp(h, Math.min(h, grade), channel * smoothstep(0, 7, fromVent)
+      * (1 - smoothstep(85, rimZ - ventZ, fromVent)));
+  }
   h += carve(RIVER_PATH, RIVER_WIDTH, x, z, 16, 5);
 
   // Basins & platforms.

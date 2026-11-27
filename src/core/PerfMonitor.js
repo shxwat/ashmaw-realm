@@ -2,12 +2,12 @@
  * Frame-time watchdog + HUD readout.
  *
  * Also does adaptive resolution: if we spend ~1.5s below the floor we shave
- * the render scale rather than let the whole thing chug. It creeps back up
+ * the atmosphere scale rather than let the whole thing chug. It creeps back up
  * when there's headroom, so a heavy moment (eruption) doesn't permanently
  * degrade the image.
  */
 export class PerfMonitor {
-  constructor(renderer, { floor = 42, ceiling = 58 } = {}) {
+  constructor(renderer, { floor = 29, ceiling = 53 } = {}) {
     this.renderer = renderer;
     this.floor = floor;
     this.ceiling = ceiling;
@@ -49,9 +49,9 @@ export class PerfMonitor {
     else if (this.fps > this.ceiling) { this._goodTime += dt; this._badTime = 0; }
     else { this._badTime = this._goodTime = 0; }
 
-    if (this._badTime > 1.5 && this.scale > 0.62) {
+    if (this._badTime > 1.5 && this.scale > 0.65) {
       this._badTime = 0;
-      this._setScale(this.scale - 0.1);
+      this._setScale(Math.max(0.65, this.scale - 0.1));
     } else if (this._goodTime > 4 && this.scale < 1) {
       this._goodTime = 0;
       this._setScale(Math.min(1, this.scale + 0.05));

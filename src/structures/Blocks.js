@@ -26,27 +26,30 @@ export function blockWall(length, wHeight, thickness, {
 } = {}) {
   const parts = [];
   const courses = Math.max(1, Math.round(wHeight / blockH));
+  const courseH = wHeight / courses;
   for (let c = 0; c < courses; c++) {
-    const y = c * blockH + blockH / 2;
+    const y = (c + 0.5) * courseH;
     const t = c / courses;
-    // Ruins lose their upper courses first, and unevenly along the run.
-    const survive = 1 - damage * clamp((t - 0.35) / 0.65, 0, 1) * 1.35;
-    const off = (c % 2) * blockW * 0.5;
-    const n = Math.ceil(length / blockW) + 1;
-    for (let i = 0; i < n; i++) {
-      const x = -length / 2 + off + i * blockW;
-      if (x < -length / 2 - blockW * 0.4 || x > length / 2 + blockW * 0.4) continue;
-      const edgeBias = 1 - Math.abs(x) / (length / 2) * 0.35;
-      if (rng() > survive * edgeBias) continue;
-      const w = Math.min(blockW, length / 2 - x + blockW) * (0.92 + rng() * 0.1);
+    const weathering = damage * clamp((t - 0.30) / 0.70, 0, 1);
+    // A half block starts alternating courses. Clip at the ends instead of
+    // clamping centres, which used to stack two blocks in the same position.
+    const start = -length / 2 - (c % 2) * blockW * 0.5;
+    for (let edge = start; edge < length / 2 - 0.02; edge += blockW) {
+      const left = Math.max(-length / 2, edge);
+      const right = Math.min(length / 2, edge + blockW);
+      const x = (left + right) * 0.5;
+      if (right - left < 0.12 || rng() < weathering * (0.7 + 0.45 * Math.abs(2 * x / length))) continue;
+      const width = right - left - 0.045;
       const th = thickness * (1 - taper * t);
-      const g = new THREE.BoxGeometry(Math.max(0.4, w), blockH * (0.95 + rng() * 0.08), th);
-      g.translate(
-        clamp(x, -length / 2 + w / 2, length / 2 - w / 2) + (rng() - 0.5) * jitter,
-        y + (rng() - 0.5) * jitter * 0.6,
-        (rng() - 0.5) * jitter * 2,
-      );
-      if (damage > 0.01) g.rotateZ((rng() - 0.5) * damage * 0.06);
+      const g = new THREE.BoxGeometry(width, courseH - 0.045, th);
+      // Each geometric block shows one dressed face with a different patch
+      // of the stone grain. The joint itself is the space between the blocks.
+      const uv = g.attributes.uv;
+      const u = (Math.floor(rng() * 4) + (c % 2) * 0.5) * 0.25 + 0.015;
+      const v = Math.floor(rng() * 6) / 6 + 0.012;
+      for (let j = 0; j < uv.count; j++) uv.setXY(j, u + uv.getX(j) * 0.215, v + uv.getY(j) * 0.142);
+      g.rotateZ((rng() - 0.5) * weathering * 0.045);
+      g.translate(x, y, (rng() - 0.5) * jitter * 1.4);
       parts.push(g);
     }
   }
@@ -70,8 +73,13 @@ export function tower(radius, h, {
   segments = 12, rng = Math.random, damage = 0, roof = true, crenel = true, taper = 0.86,
 } = {}) {
   const parts = [];
+  const roofParts = [];
   const drumH = h * (1 - damage * 0.35 * rng());
   const drum = new THREE.CylinderGeometry(radius * taper, radius, drumH, segments, Math.max(2, Math.round(drumH / 4)));
+  const uv = drum.attributes.uv;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, uv.getX(i) * Math.max(1, Math.round(TAU * radius / 8)), uv.getY(i) * drumH / 5.5);
+  }
   drum.translate(0, drumH / 2, 0);
   parts.push(drum);
 
@@ -79,7 +87,8 @@ export function tower(radius, h, {
   ring.translate(0, drumH - 0.6, 0);
   parts.push(ring);
 
-  if (crenel) {
+  const roofed = roof && damage < 0.5;
+  if (crenel && !roofed) {
     const n = Math.max(6, Math.round(segments * 1.4));
     for (let i = 0; i < n; i++) {
       if (rng() < damage) continue;
@@ -90,16 +99,16 @@ export function tower(radius, h, {
     }
   }
 
-  if (roof && damage < 0.5) {
+  if (roofed) {
     const rh = radius * 2.1;
     const cone = new THREE.ConeGeometry(radius * 1.24, rh, segments, 2);
-    cone.translate(0, drumH + 1.8 + rh / 2, 0);
-    parts.push(cone);
+    cone.translate(0, drumH - 0.18 + rh / 2, 0);
+    roofParts.push(cone);
     const finial = new THREE.CylinderGeometry(0.12, 0.12, 3, 5);
-    finial.translate(0, drumH + 1.8 + rh + 1.4, 0);
+    finial.translate(0, drumH - 0.18 + rh + 1.4, 0);
     parts.push(finial);
   }
-  return { parts, height: drumH };
+  return { parts, roofParts, height: drumH };
 }
 
 /** Voussoir arch — real wedge blocks, so lighting reads correctly in the vault. */
@@ -142,34 +151,34 @@ export function column(radius, h, { flutes = 12, rng = Math.random, broken = 0 }
 }
 
 /** Gabled roof as a prism, optionally hipped. */
-export function roofPrism(w, d, h, { overhang = 0.5, ridgeShift = 0 } = {}) {
+export function roofPrism(w, d, h, { overhang = 0.5, ridgeShift = 0, openEnds = false } = {}) {
   const W = w / 2 + overhang, D = d / 2 + overhang;
-  const v = [
-    -W, 0, -D,   W, 0, -D,   W, 0, D,   -W, 0, D,          // eaves
-    -W + ridgeShift, h, 0,   W + ridgeShift, h, 0,          // ridge
+  const corners = [
+    [-W, 0, -D], [W, 0, -D], [W, 0, D], [-W, 0, D],
+    [-W + ridgeShift, h, 0], [W + ridgeShift, h, 0],
   ];
-  // Winding matters: with these reversed, back-face culling hid both slopes and
-  // left the soffit facing the sky — every roof in the village rendered as a
-  // flat white table with a dark cap.
-  const idx = [
-    0, 5, 1, 0, 4, 5,     // back slope   (normal +Y −Z)
-    3, 5, 4, 3, 2, 5,     // front slope  (normal +Y +Z)
-    0, 3, 4,              // left gable
-    1, 5, 2,              // right gable
-    0, 2, 3, 0, 1, 2,     // soffit       (normal −Y)
-  ];
+  // Each face has its own ridge/eave normals and UVs. Both slopes shed tiles
+  // from ridge to gutter and neither gable has a singular texture basis.
+  const faces = [[0, 4, 5, 1], [3, 2, 5, 4], [0, 3, 4], [1, 5, 2], [0, 1, 2, 3]];
+  const positions = [], uv = [], indices = [];
+  faces.forEach((face, side) => {
+    if (openEnds && (side === 2 || side === 3)) return;
+    const start = positions.length / 3;
+    for (const i of face) {
+      const [x, y, z] = corners[i];
+      positions.push(x, y, z);
+      if (side < 2) uv.push((x + W) / (2 * W), y / h);
+      else if (side < 4) uv.push((z + D) / (2 * D), y / h);
+      else uv.push((x + W) / (2 * W), (z + D) / (2 * D));
+    }
+    indices.push(start, start + 1, start + 2);
+    if (face.length === 4) indices.push(start, start + 2, start + 3);
+  });
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-  g.setIndex(idx);
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(indices);
   g.computeVertexNormals();
-  // Cheap planar UVs so the tile/thatch texture has something to sit on.
-  const p = g.attributes.position;
-  const uv = new Float32Array(p.count * 2);
-  for (let i = 0; i < p.count; i++) {
-    uv[i * 2] = (p.getX(i) + W) / (2 * W);
-    uv[i * 2 + 1] = (p.getY(i) / h) * 0.8 + (p.getZ(i) + D) / (4 * D);
-  }
-  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   return g;
 }
 

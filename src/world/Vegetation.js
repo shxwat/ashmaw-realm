@@ -15,7 +15,9 @@ import * as THREE from 'three';
 import * as BGU from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeRng, noise } from '../utils/Noise.js';
 import { scatterPoints, TAU, clamp, smoothstep } from '../utils/MathX.js';
-import { height, canPlant, lavaProximity, WORLD, normalAt } from './Heightfield.js';
+import { G } from '../materials/GlobalUniforms.js';
+import { injectWind } from '../materials/MaterialLibrary.js';
+import { height, canPlant, isOnWater, lavaProximity, WORLD, normalAt } from './Heightfield.js';
 
 /* ── geometry factories ───────────────────────────────────────────────── */
 
@@ -47,21 +49,66 @@ function tint(geo, color, variance = 0.12, rng = Math.random) {
   return geo;
 }
 
-/** Intersecting foliage cards retain twig-sized gaps at a fraction of the
- * old closed-canopy triangle count. UV halves select the shared species atlas. */
+/** A coarse crown carries the silhouette through both LODs. Separate sprays
+ * project from the crown at close range and give individual boughs depth. */
 function canopyCards(h, width, species, detail, rng) {
   const parts = [];
-  const count = detail ? 3 : 2;
-  for (let i = 0; i < count; i++) {
-    const g = new THREE.PlaneGeometry(width, h, 1, 4);
+  const addCard = (w, len, x, y, z, pitch, yaw, segments = 1) => {
+    const g = new THREE.PlaneGeometry(w, len, 1, segments);
     const uv = g.attributes.uv;
-    for (let v = 0; v < uv.count; v++) uv.setX(v, (uv.getX(v) + species) * 0.5);
-    g.translate(0, h * 0.5, 0);
-    g.rotateY(i * Math.PI / count);
+    for (let v = 0; v < uv.count; v++) uv.setX(v, (uv.getX(v) + species) * 0.25);
+    g.translate(0, len * 0.5, 0);
+    g.rotateZ(pitch);
+    g.rotateY(yaw);
+    g.translate(x, y, z);
     parts.push(g);
+  };
+  if (species === 0 && detail) {
+    const phase = rng() * TAU;
+    const count = 44;
+    for (let i = 0; i < count; i++) {
+      const t = (i + 0.35) / count;
+      const reach = width * (0.56 - 0.48 * t) * (0.66 + rng() * 0.52);
+      const breadth = reach * (0.48 + rng() * 0.18);
+      const azimuth = phase + i * 2.39996;
+      const rootY = h * (0.21 + 0.75 * t) + (rng() - 0.5) * h * 0.047;
+      const tipY = reach * (-0.32 + t * 0.52 + (rng() - 0.5) * 0.19);
+      const branch = new THREE.PlaneGeometry(1, 1, 2, 3);
+      const vertices = branch.attributes.position, uv = branch.attributes.uv;
+      for (let v = 0; v < vertices.count; v++) {
+        const u = uv.getY(v), side = vertices.getX(v) * 2;
+        const widthAt = (0.28 + 0.72 * Math.sin(Math.PI * u)) * breadth;
+        const y = rootY + tipY * u - Math.sin(Math.PI * u) * reach * 0.12
+          - Math.abs(side) * widthAt * 0.22;
+        vertices.setXYZ(v, reach * u, y, side * widthAt * 0.5);
+        uv.setX(v, 0.5 + uv.getX(v) * 0.5);
+      }
+      branch.rotateY(azimuth);
+      parts.push(branch);
+    }
+    addCard(width * 0.17, h * 0.31, 0, h * 0.74, 0, 0, phase);
+    addCard(width * 0.17, h * 0.31, 0, h * 0.74, 0, 0, phase + Math.PI / 2);
+  } else {
+    for (let i = 0; i < 3; i++) addCard(width * 0.83, h, 0, 0, 0, 0, i * Math.PI / 3);
+    if (detail) {
+      for (let i = 0; i < 8; i++) {
+        const a = i * 2.39996;
+        const r = width * (0.12 + rng() * 0.14);
+        addCard(width * 0.48, h * 0.54, Math.cos(a) * r, h * (0.23 + rng() * 0.21),
+          Math.sin(a) * r, (rng() - 0.5) * 0.65, -a);
+      }
+    }
   }
   const geo = BGU.mergeGeometries(parts);
   parts.forEach(g => g.dispose());
+  // Light the crown volume consistently across card intersections and as the
+  // camera crosses a card. Needle clumps have no meaningful front/back side.
+  const p = geo.attributes.position, n = geo.attributes.normal;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    v.set(p.getX(i) / width, 0.34 + p.getY(i) / h * 0.40, p.getZ(i) / width).normalize();
+    n.setXYZ(i, v.x, v.y, v.z);
+  }
   return tint(flex(geo, 0, h), 0xffffff, 0.06, rng);
 }
 
@@ -69,21 +116,23 @@ function canopyCards(h, width, species, detail, rng) {
 function buildConifer(rng, detail = 1) {
   const h = 16 + rng() * 16;
   const radial = detail ? 8 : 5;
-  const trunkR = 0.5 + h * 0.022;
+  const trunkR = 0.16 + h * 0.015;
 
   const trunkParts = [];
-  const trunk = new THREE.CylinderGeometry(trunkR * 0.45, trunkR, h, radial, detail ? 3 : 1);
+  const trunk = new THREE.CylinderGeometry(trunkR * 0.09, trunkR, h, radial, detail ? 3 : 1);
   trunk.translate(0, h / 2, 0);
+  // Extend the bark below the analytic ground on eroded slopes.
+  const p = trunk.attributes.position;
+  for (let i = 0; i < p.count; i++) if (p.getY(i) < 0.01) p.setY(i, -3.5);
   // Lean the whole tree slightly — perfectly vertical forests look CG.
   const lean = (rng() - 0.5) * 0.16;
-  trunk.rotateZ(lean);
   trunkParts.push(trunk);
 
   if (detail) {
     const branches = 3 + Math.floor(rng() * 3);
     for (let i = 0; i < branches; i++) {
       const t = 0.35 + rng() * 0.5;
-      const bl = 2.5 + rng() * 3.5;
+      const bl = (2.0 + rng() * 2.6) * (1.1 - t * 0.55);
       const b = new THREE.CylinderGeometry(0.10, 0.22, bl, 4, 1);
       b.translate(0, bl / 2, 0);
       b.rotateZ(Math.PI * (0.28 + rng() * 0.16) * (rng() > 0.5 ? 1 : -1));
@@ -95,6 +144,8 @@ function buildConifer(rng, detail = 1) {
 
   const trunkGeo = flex(BGU.mergeGeometries(trunkParts), 0, h, 2.2);
   const leafGeo = canopyCards(h * 1.07, h * 0.67, 0, detail, rng);
+  trunkGeo.rotateZ(lean);
+  leafGeo.rotateZ(lean);
   trunkParts.forEach(g => g.dispose());
   return { trunkGeo, leafGeo, height: h };
 }
@@ -142,7 +193,7 @@ function buildBroadleaf(rng, detail = 1) {
 const TILE_DIV = 3;
 
 export class Forest {
-  constructor(materials, settings) {
+  constructor(materials, settings, plots = []) {
     this.group = new THREE.Group();
     this.group.name = 'Forest';
     this.settings = settings;
@@ -152,20 +203,39 @@ export class Forest {
     const trunkMat = materials.get('trunk');
     const leafMat = materials.get('foliage');
     const barkMat = materials.get('woodDark');
-    const canopyDepth = new THREE.MeshDepthMaterial({
+    if (!leafMat.userData.crownNormals) {
+      const windCompile = leafMat.onBeforeCompile;
+      leafMat.onBeforeCompile = (shader, renderer) => {
+        windCompile(shader, renderer);
+        shader.uniforms.uFoliageSunDir = G.uSunDir;
+        shader.uniforms.uFoliageSunColor = G.uSunColor;
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', `#include <common>
+            uniform vec3 uFoliageSunDir;
+            uniform vec3 uFoliageSunColor;
+          `)
+          .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+            vec3 incoming = normalize(mat3(viewMatrix) * uFoliageSunDir);
+            float transmitted = pow(max(0.0, dot(normalize(vViewPosition), -incoming)), 3.0);
+            totalEmissiveRadiance += diffuseColor.rgb * uFoliageSunColor
+              * vec3(0.67, 0.88, 0.31) * transmitted * 0.23;
+          `).replace('#include <normal_fragment_begin>',
+          '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\nnormal *= faceDirection;\n#endif');
+      };
+      leafMat.userData.crownNormals = true;
+    }
+    const canopyDepth = injectWind(new THREE.MeshDepthMaterial({
       map: leafMat.map, alphaTest: leafMat.alphaTest,
       side: THREE.DoubleSide, depthPacking: THREE.RGBADepthPacking,
-    });
+    }), { freq: 1.0, amp: 1.0 });
+    this._canopyDepth = canopyDepth;
 
-    // Build a small library of species/variants, then instance them.
     const VARIANTS = 5;
     const lib = [];
     for (let i = 0; i < VARIANTS; i++) {
-      const broad = i >= 3;
-      lib.push({
-        hi: broad ? buildBroadleaf(rng, 1) : buildConifer(rng, 1),
-        lo: broad ? buildBroadleaf(makeRng(9000 + i), 0) : buildConifer(makeRng(9000 + i), 0),
-      });
+      const build = i >= 3 ? buildBroadleaf : buildConifer;
+      const seed = 8315 + i * 307;
+      lib.push({ hi: build(makeRng(seed), 1), lo: build(makeRng(seed), 0) });
     }
     const snagGeo = buildSnag(makeRng(777));
 
@@ -182,7 +252,9 @@ export class Forest {
       const pts = scatterPoints({
         count: Math.round(total * z.share),
         radius: z.r, center: z.c, minDist: 7.5, rng,
-        reject: (x, zz) => !canPlant(x, zz),
+        reject: (x, zz) => !canPlant(x, zz)
+          || Math.hypot(x - WORLD.castle.x, zz - WORLD.castle.z) < 88
+          || Math.hypot(x - WORLD.temple.x, zz - WORLD.temple.z) < 45,
       });
       points.push(...pts);
     }
@@ -214,6 +286,7 @@ export class Forest {
     const scl = new THREE.Vector3();
     const up = new THREE.Vector3(0, 1, 0);
     const nrm = new THREE.Vector3();
+    const leafTint = new THREE.Color();
 
     for (let ti = 0; ti < buckets.length; ti++) {
       const list = buckets[ti];
@@ -257,11 +330,15 @@ export class Forest {
           q.setFromUnitVectors(up, nrm.lerp(up, 0.72).normalize());
           const spin = new THREE.Quaternion().setFromAxisAngle(up, rng() * TAU);
           q.multiply(spin);
-          pos.set(x, y - 0.6, z);
+          pos.set(x, y - 1.25, z);
           scl.set(s, s * (0.86 + rng() * 0.3), s);
           m.compose(pos, q, scl);
           hiTrunk.setMatrixAt(i, m); hiLeaf.setMatrixAt(i, m);
           loTrunk.setMatrixAt(i, m); loLeaf.setMatrixAt(i, m);
+          const shade = 0.82 + rng() * 0.28;
+          leafTint.setRGB(shade * (0.91 + rng() * 0.13), shade, shade * (0.84 + rng() * 0.16));
+          hiLeaf.setColorAt(i, leafTint);
+          loLeaf.setColorAt(i, leafTint);
           center.add(pos); n++;
         }
         hiGroup.add(hiTrunk, hiLeaf);
@@ -292,16 +369,19 @@ export class Forest {
     }
 
     this._treeCount = points.length + snagPts.length;
+    this.grass = new Grass(materials, settings, plots);
+    this.group.add(this.grass.group);
   }
 
   get treeCount() { return this._treeCount; }
 
   /** Distance-based LOD swap + far cull. */
   update(dt, camera) {
+    this.grass.update(camera);
     const cp = camera.position;
     for (const t of this.tiles) {
       const d = Math.hypot(cp.x - t.center.x, cp.z - t.center.z) - t.radius * 0.5;
-      const near = d < 420;
+      const near = d < (t.hi.visible ? 455 : 395);
       const visible = d < 1750;
       t.node.visible = visible;
       if (!visible) continue;
@@ -310,129 +390,131 @@ export class Forest {
   }
 
   dispose() {
-    this.group.traverse((o) => { if (o.isInstancedMesh) o.geometry.dispose(); });
+    this.grass.dispose();
+    this.group.remove(this.grass.group);
+    const geos = new Set();
+    this.group.traverse(o => { if (o.isInstancedMesh) { geos.add(o.geometry); o.dispose(); } });
+    for (const geo of geos) geo.dispose();
+    this._canopyDepth.dispose();
   }
 }
 
 /* ── grass ────────────────────────────────────────────────────────────── */
 
-export class Grass {
-  constructor(materials, settings) {
-    this.group = new THREE.Group();
-    this.group.name = 'Grass';
-    if (!settings.grassCount) return;
-
-    // A crossed pair of quads (two blade strips 90° apart), not one flat quad.
-    //
-    // A single quad has a random yaw per instance and no billboarding, so from
-    // most camera angles it's seen close to edge-on — a plane viewed near its
-    // own edge degenerates to a hairline, so every field of this grass reads
-    // as thin bright vertical streaks (only the rim gets a specular kick,
-    // there's no width left to shade). Crossing two quads at 90° guarantees
-    // at least one of them always presents real width to the camera, which is
-    // the standard fix for flat-card vegetation (same trick as Minecraft's
-    // cross-plane grass/saplings).
-    const blade = (() => {
-      const h = 1.0, w = 0.075;
-      const pos = [], idx = [], f = [], col = [];
-      const rungs = 4;
-      const buildStrip = (angle, vertBase) => {
-        const cx = Math.cos(angle), cz = Math.sin(angle);
-        for (let i = 0; i <= rungs; i++) {
-          const t = i / rungs;
-          const y = t * h;
-          const taper = (1 - t * 0.85);
-          const hw = w * taper;
-          pos.push(-hw * cx, y, -hw * cz,  hw * cx, y, hw * cz);
-          f.push(t, t);
-        }
-        for (let i = 0; i < rungs; i++) {
-          const a = vertBase + i * 2, b = vertBase + (i + 1) * 2;
-          idx.push(a, b, a + 1, b, b + 1, a + 1);   // material is DoubleSide, one winding is enough
-        }
-      };
-      buildStrip(0, 0);
-      buildStrip(Math.PI / 2, (rungs + 1) * 2);
-      // The shared foliage material declares vertexColors, so the blade needs a
-      // white base colour for instanceColor to modulate.
-      for (let i = 0; i < pos.length / 3; i++) col.push(1, 1, 1);
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      g.setAttribute('aFlex', new THREE.Float32BufferAttribute(f, 1));
-      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-      g.setIndex(idx);
-      g.computeVertexNormals();
-      return g;
-    })();
-
-    const count = settings.grassCount;
-    const rng = makeRng(31337);
-    const mat = materials.get('grass');
-
-    // Vertex colours per instance aren't possible on a shared geometry, so we
-    // vary scale/rotation instead and let the terrain colour show through.
-    const mesh = new THREE.InstancedMesh(blade, mat, count);
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
-    mesh.name = 'GrassField';
-
-    const colors = new Float32Array(count * 3);
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const p = new THREE.Vector3();
-    const s = new THREE.Vector3();
-    const up = new THREE.Vector3(0, 1, 0);
-    const c = new THREE.Color();
-
-    // Grass hugs the village, the temple approach and the river banks.
-    const zones = [
-      { c: [WORLD.village.x, WORLD.village.z], r: 300, share: 0.45 },
-      { c: [WORLD.temple.x, WORLD.temple.z], r: 240, share: 0.25 },
-      { c: [360, 470], r: 280, share: 0.30 },
-    ];
-    let i = 0;
-    for (const z of zones) {
-      const n = Math.round(count * z.share);
-      const pts = scatterPoints({
-        count: n, radius: z.r, center: z.c, rng,
-        reject: (x, zz) => {
-          if (lavaProximity(x, zz) > 0.25 || height(x, zz) < 4) return true;
-          // Nothing grows through a cobbled square.
-          const dp = Math.hypot(x - WORLD.village.x, zz - WORLD.village.z);
-          return dp < 19;
-        },
-      });
-      for (const [x, zz] of pts) {
-        if (i >= count) break;
-        const y = height(x, zz);
-        // noise*0.5+0.5 remaps [-1,1] to [0,1] — the extra "+ 0.5" here duplicated
-        // that offset, so lush actually ranged 0.5..1.5 instead of 0..1. That let
-        // blade height (below) run up past 1.4 m and pushed instance colour well
-        // past white, which is what was aliasing into bright streaks at range.
-        const lush = smoothstep(0.35, 0.0, lavaProximity(x, zz)) * (0.5 + noise.fbm2(x * 0.01, zz * 0.01, 3) * 0.5);
-        // Ankle-to-knee. At 1.6 m these read as orange traffic cones from
-        // inside walk mode, which is exactly what they looked like.
-        const sc = (0.30 + rng() * 0.55) * (0.6 + lush * 0.7);
-        p.set(x, y - 0.08, zz);
-        q.setFromAxisAngle(up, rng() * TAU);
-        s.set(sc * (0.7 + rng() * 0.6), sc, 1);
-        m.compose(p, q, s);
-        mesh.setMatrixAt(i, m);
-        c.setRGB(0.16 + lush * 0.14, 0.21 + lush * 0.28, 0.08 + lush * 0.09);
-        const dry = 1 - lush;
-        c.r += dry * 0.22; c.g += dry * 0.14;
-        colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
-        i++;
+/** Five bent blades share a root patch. Each blade has a shaped tip and a
+ * darker base, and stays broad enough to read at walking distance. */
+function grassTuft() {
+  const rng = makeRng(3341);
+  const pos = [], colors = [], flex = [], idx = [];
+  for (let i = 0; i < 5; i++) {
+    const a = i * 2.39996;
+    const h = 0.52 + rng() * 0.48, spread = 0.08 + rng() * 0.24;
+    const dx = Math.cos(a), dz = Math.sin(a);
+    const b = pos.length / 3, w = 0.055 + rng() * 0.025;
+    for (const [y, bend, width, tint] of [
+      [0, spread, w, 0.48], [h * 0.56, spread + 0.10, w * 0.76, 0.85],
+    ]) {
+      for (const side of [-1, 1]) {
+        pos.push(dx * bend - dz * width * side, y, dz * bend + dx * width * side);
+        flex.push(y / h);
+        colors.push(tint, tint, tint * 0.86);
       }
     }
-    mesh.count = i;
-    mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
-    mesh.instanceColor.needsUpdate = true;
-    this.mesh = mesh;
-    this.group.add(mesh);
+    pos.push(dx * (spread + 0.32), h, dz * (spread + 0.32));
+    colors.push(1.14, 1.06, 0.86); flex.push(1);
+    idx.push(b, b+2, b+1, b+1, b+2, b+3, b+2, b+4, b+3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('aFlex', new THREE.Float32BufferAttribute(flex, 1));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export class Grass {
+  constructor(materials, settings, plots = []) {
+    this.group = new THREE.Group();
+    this.group.name = 'Grass';
+    this.tiles = [];
+    if (!settings.grassCount) return;
+
+    this.geo = grassTuft();
+    this.mat = injectWind(new THREE.MeshLambertMaterial({
+      color: 0xffffff, side: THREE.DoubleSide, vertexColors: true,
+    }), { freq: 1.3, amp: 0.075 });
+    const withWind = this.mat.onBeforeCompile;
+    this.mat.onBeforeCompile = (shader, renderer) => {
+      withWind(shader, renderer);
+      shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `
+        float fade = 1.0 - smoothstep(46.0, 87.0, length(cameraPosition - instanceMatrix[3].xyz));
+        transformed *= fade;
+        #include <project_vertex>
+      `);
+    };
+    this.mat.customProgramCacheKey = () => 'grass_tuft';
+    const zones = [WORLD.village, WORLD.temple, WORLD.pool];
+    const rng = makeRng(31337);
+    const maxTufts = Math.min(1800, Math.floor(settings.grassCount / 8));
+    const cells = new Map(), cellSize = 52;
+    const up = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion();
+    const scale = new THREE.Vector3(), pos = new THREE.Vector3();
+    const col = new THREE.Color(), matrix = new THREE.Matrix4();
+    const lanes = [0.4, 2.1, 4.0];
+    let count = 0;
+    for (let i = 0; i < 550 && count < maxTufts; i++) {
+      const zone = zones[i % zones.length];
+      const a = rng() * TAU, r = zone.radius * (0.12 + 0.91 * rng());
+      const cx = zone.x + Math.cos(a) * r, cz = zone.z + Math.sin(a) * r;
+      const dp = Math.hypot(cx - WORLD.village.x, cz - WORLD.village.z);
+      if (zone === WORLD.village && (dp < 15 || lanes.some(lane =>
+        Math.cos(a - lane) > 0 && Math.abs(Math.sin(a - lane) * dp) < 13))) continue;
+      for (let k = 0; k < 18 && count < maxTufts; k++) {
+        const angle = rng() * TAU, dist = Math.sqrt(rng()) * 6;
+        const x = cx + Math.cos(angle) * dist, z = cz + Math.sin(angle) * dist;
+        if (isOnWater(x, z) || lavaProximity(x, z) > 0.28) continue;
+        if (zone === WORLD.village && plots.some(plot =>
+          (x - plot.x) ** 2 + (z - plot.z) ** 2 < 7.5 ** 2)) continue;
+        const h = height(x, z);
+        if (h < 8 || h > 110 || Math.abs(h - height(x + 1.0, z + 0.65)) > 0.45) continue;
+        const ix = Math.floor(x / cellSize), iz = Math.floor(z / cellSize);
+        const key = ix + ',' + iz;
+        if (!cells.has(key)) cells.set(key, []);
+        const lush = clamp(0.5 + noise.fbm2(x * 0.022, z * 0.022, 2) * 0.65, 0, 1);
+        const size = 0.44 + rng() * 0.62 + lush * 0.24;
+        pos.set(x, h - 0.20, z);
+        q.setFromAxisAngle(up, rng() * TAU);
+        scale.set(size, size * (0.7 + rng() * 0.4), size);
+        matrix.compose(pos, q, scale);
+        col.setRGB(0.19 - lush * 0.10, 0.145 + lush * 0.04, 0.045 + lush * 0.006);
+        cells.get(key).push([matrix.clone(), col.clone()]);
+        count++;
+      }
+    }
+    for (const tufts of cells.values()) {
+      const mesh = new THREE.InstancedMesh(this.geo, this.mat, tufts.length);
+      for (let i = 0; i < tufts.length; i++) {
+        mesh.setMatrixAt(i, tufts[i][0]);
+        mesh.setColorAt(i, tufts[i][1]);
+      }
+      mesh.computeBoundingSphere();
+      mesh.visible = false;
+      this.tiles.push({ mesh });
+      this.group.add(mesh);
+    }
   }
 
-  update() { /* wind is in-shader */ }
+  update(camera) {
+    for (const t of this.tiles) {
+      const sphere = t.mesh.boundingSphere;
+      t.mesh.visible = sphere.center.distanceToSquared(camera.position) < (90 + sphere.radius) ** 2;
+    }
+  }
 
-  dispose() { this.mesh?.geometry.dispose(); }
+  dispose() {
+    for (const t of this.tiles) t.mesh.dispose();
+    this.geo?.dispose();
+    this.mat?.dispose();
+  }
 }

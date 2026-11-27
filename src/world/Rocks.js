@@ -28,7 +28,7 @@ function deform(geo, rng, amount = 0.42, stretch = [1, 1, 1]) {
 
 function boulder(rng, detail = 1) {
   const g = new THREE.IcosahedronGeometry(1, detail);
-  return deform(g, rng, 0.34, [1 + rng() * 0.5, 0.6 + rng() * 0.5, 1 + rng() * 0.4]);
+  return deform(g, rng, detail > 1 ? 0.11 : 0.25, [1 + rng() * 0.5, 0.6 + rng() * 0.5, 1 + rng() * 0.4]);
 }
 
 function shard(rng) {
@@ -228,7 +228,15 @@ export class Rocks {
 
   /** Scatter small rubble around a point — call it after placing any structure. */
   static scree(materials, rng, cx, cz, radius, count = 14) {
-    const geo = boulder(rng, 0);
+    const geo = boulder(rng, 2);
+    const vertices = geo.attributes.position;
+    for (let i = 0; i < vertices.count; i++) {
+      const x = vertices.getX(i), y = vertices.getY(i), z = vertices.getZ(i);
+      // Fracture planes cut through the weathered outer shell.
+      vertices.setY(i, Math.min(y, 0.56 + x * 0.19 - z * 0.23));
+      vertices.setX(i, Math.max(x, -0.84 + z * 0.24));
+    }
+    geo.computeVertexNormals();
     const inst = new THREE.InstancedMesh(geo, materials.get('rock'), count);
     inst.castShadow = true;
     const m = new THREE.Matrix4();

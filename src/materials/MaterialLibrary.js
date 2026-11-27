@@ -108,6 +108,7 @@ export function injectAmbient(mat, {
       .replace('#include <common>', `#include <common>
         varying vec3 vWPos_x;
         varying vec3 vWNrm_x;
+        varying float vLocalY_x;
       `)
       .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
         vec4 wpx = vec4(transformed, 1.0);
@@ -115,6 +116,7 @@ export function injectAmbient(mat, {
           wpx = instanceMatrix * wpx;
         #endif
         vWPos_x = (modelMatrix * wpx).xyz;
+        vLocalY_x = transformed.y;
         // transformedNormal already includes inverse scale, instance rotation,
         // and the model normal matrix. Bring it back from view to world space.
         vWNrm_x = normalize(transformedNormal * mat3(viewMatrix));
@@ -124,6 +126,7 @@ export function injectAmbient(mat, {
       .replace('#include <common>', `#include <common>
         varying vec3 vWPos_x;
         varying vec3 vWNrm_x;
+        varying float vLocalY_x;
         uniform float uAshAmount, uWetAmount;
         uniform float uMicroNormal, uMicroScale, uGrimeAmount;
         ${AX_GLOBALS}
@@ -137,11 +140,15 @@ export function injectAmbient(mat, {
           vec3 nW = normalize(normal * mat3(viewMatrix));
           vec3 dpX = dFdx(vWPos_x), dpY = dFdy(vWPos_x);
           float h = fbm(vWPos_x * uMicroScale, 3);
-          vec3 rX = cross(dpY, nW), rY = cross(nW, dpX);
+          // A texture-perturbed normal can become tangent to the surface.
+          // Keep the Jacobian on the geometric surface at grazing angles.
+          vec3 surfaceN = normalize(cross(dpX, dpY));
+          vec3 rX = cross(dpY, surfaceN), rY = cross(surfaceN, dpX);
           float det = dot(dpX, rX);
           vec3 grad = (dFdx(h) * rX + dFdy(h) * rY)
                     * sign(det) / max(abs(det), 1e-6);
-          float fade = 1.0 - smoothstep(90.0, 650.0, length(cameraPosition - vWPos_x));
+          float footprint = max(length(dpX), length(dpY)) * uMicroScale;
+          float fade = 1.0 - smoothstep(0.08, 0.35, footprint);
           vec3 pertW = normalize(nW - grad * uMicroNormal * 3.0 * fade);
           normal = normalize(mat3(viewMatrix) * pertW);
           }
@@ -158,6 +165,12 @@ export function injectAmbient(mat, {
           float slopeGrime = smoothstep(0.18, 0.82, 1.0 - up);
           float cavities = 1.0 - smoothstep(0.28, 0.72, grit);
           diffuseColor.rgb *= 1.0 - cavities * slopeGrime * uGrimeAmount * 0.28;
+          #ifdef WEATHERED_PLASTER
+            float splash = 1.0 - smoothstep(0.72, 2.6, vLocalY_x + grit * 0.78);
+            float runoff = smoothstep(0.54, 0.78, 0.5 + 0.5 * snoise(vWPos_x * vec3(0.62, 0.073, 0.62)));
+            diffuseColor.rgb *= mix(vec3(1.0), vec3(0.58, 0.51, 0.43), splash * slopeGrime);
+            diffuseColor.rgb *= 1.0 - runoff * slopeGrime * 0.22;
+          #endif
 
           float wet = uWetness * uWetAmount;
           diffuseColor.rgb *= 1.0 - 0.34 * wet;
@@ -178,7 +191,7 @@ export function injectAmbient(mat, {
           float ndl    = clamp(dot(normalize(vWNrm_x), L), 0.0, 1.0);
           // inverse-square with a soft knee so nearby walls don't blow out
           float atten  = 1.0 / (1.0 + dist * dist * 0.0016);
-          float flick  = 0.82 + 0.18 * sin(uTime * 37.0 + dist * 0.35);
+          float flick  = 0.95 + 0.05 * sin(uTime * 7.0 + dist * 0.065);
           totalEmissiveRadiance += uFireColor * (ndl * 0.85 + 0.15) * atten
                                  * uFireIntensity * flick * 1.9 * diffuseColor.rgb;
         }
@@ -272,16 +285,16 @@ export class MaterialLibrary {
       return injectAmbient(m, ambient ?? {});
     };
 
-    set('stone',   T.stone,   3, { color: 0xb9b0a3, metalness: 0.0, roughness: 0.86, normalScale: new THREE.Vector2(1.55, 1.55), ambient: { microNormal: 0.28, microScale: 0.115, grimeAmount: 0.32 } });
-    set('stoneDark', T.stone, 2, { color: 0x7f7b80, metalness: 0.0, roughness: 0.90, normalScale: new THREE.Vector2(1.45, 1.45), ambient: { microNormal: 0.25, microScale: 0.105, grimeAmount: 0.36 } });
+    set('stone',   T.stone,   1, { color: 0xb9b0a3, metalness: 0.0, roughness: 0.86, normalScale: new THREE.Vector2(0.37, 0.37), ambient: { microNormal: 0.095, microScale: 0.115, grimeAmount: 0.32 } });
+    set('stoneDark', T.stone, 1, { color: 0x7f7b80, metalness: 0.0, roughness: 0.90, normalScale: new THREE.Vector2(0.36, 0.36), ambient: { microNormal: 0.09, microScale: 0.105, grimeAmount: 0.36 } });
     set('rock',    T.rock,    4, { color: 0x8f8982, metalness: 0.03, roughness: 0.82, normalScale: new THREE.Vector2(0.85, 0.85), ambient: { microNormal: 0.34, microScale: 0.15, grimeAmount: 0.34 } });
     set('basalt',  T.rock,    2, { color: 0x5f5960, metalness: 0.06, roughness: 0.78, normalScale: new THREE.Vector2(0.85, 0.85), ambient: { microNormal: 0.38, microScale: 0.14, grimeAmount: 0.28 } });
     set('dirt',    T.dirt,    6, { color: 0xb39773, roughness: 0.92, normalScale: new THREE.Vector2(1.35, 1.35), ambient: { microNormal: 0.18, microScale: 0.11, grimeAmount: 0.22 } });
-    set('wood',    T.wood,    2, { color: 0x8c6745, roughness: 0.80, normalScale: new THREE.Vector2(1.35, 1.35), ambient: { microNormal: 0.18, microScale: 0.09, grimeAmount: 0.18 } });
-    set('woodDark',T.wood,    3, { color: 0x493223, roughness: 0.86, normalScale: new THREE.Vector2(1.55, 1.55), ambient: { microNormal: 0.22, microScale: 0.10, grimeAmount: 0.24 } });
-    set('thatch',  T.thatch,  2, { color: 0x8b7044, roughness: 0.96, normalScale: new THREE.Vector2(1.7, 1.7), ambient: { microNormal: 0.16, microScale: 0.13, grimeAmount: 0.12 } });
-    set('tile',    T.tile,    2, { color: 0x6f2e23, roughness: 0.80, normalScale: new THREE.Vector2(1.6, 1.6), ambient: { microNormal: 0.18, microScale: 0.10, grimeAmount: 0.18 } });
-    set('plaster', T.plaster, 2, { color: 0xa99e90, normalScale: new THREE.Vector2(0.72, 0.72), roughness: 0.90, ambient: { microNormal: 0.12, microScale: 0.085, grimeAmount: 0.24 } });
+    set('wood',    T.wood,    2, { color: 0x8c6745, roughness: 0.80, normalScale: new THREE.Vector2(0.29, 0.29), ambient: { microNormal: 0.065, microScale: 0.09, grimeAmount: 0.18 } });
+    set('woodDark',T.wood,    3, { color: 0x493223, roughness: 0.86, normalScale: new THREE.Vector2(0.33, 0.33), ambient: { microNormal: 0.07, microScale: 0.10, grimeAmount: 0.24 } });
+    set('thatch',  T.thatch,  2, { color: 0x8b7044, roughness: 0.96, normalScale: new THREE.Vector2(0.4, 0.4), ambient: { microNormal: 0.065, microScale: 0.13, grimeAmount: 0.12 } });
+    set('tile',    T.tile,    2, { color: 0x6f2e23, roughness: 0.80, normalScale: new THREE.Vector2(0.38, 0.38), ambient: { microNormal: 0.06, microScale: 0.10, grimeAmount: 0.18 } });
+    set('plaster', T.plaster, 2, { defines: { WEATHERED_PLASTER: 1 }, color: 0xb8aca0, normalScale: new THREE.Vector2(0.12, 0.12), roughness: 0.90, ambient: { microNormal: 0.055, microScale: 0.085, grimeAmount: 0.24 } });
     set('bark',    T.bark,    1, { color: 0x8f6a45, roughness: 0.88, normalScale: new THREE.Vector2(1.8, 1.8), ambient: { microNormal: 0.28, microScale: 0.12, grimeAmount: 0.18 } });
 
     // Statues get a slightly cooler, harder stone.
@@ -292,7 +305,8 @@ export class MaterialLibrary {
       map: clone(T.cloth.map, 1),
       normalMap: clone(T.cloth.normalMap, 1),
       roughnessMap: clone(T.cloth.roughnessMap, 1),
-      color: 0xd44a2c, side: THREE.DoubleSide, roughness: 0.82,
+      color: 0xba9a86, side: THREE.DoubleSide, roughness: 0.94,
+      normalScale: new THREE.Vector2(0.15, 0.15),
     });
     injectAmbient(cloth, { ashAmount: 0.4 });
     injectWind(cloth, { flexExpr: 'uv.x', freq: 2.4, amp: 1.5 });

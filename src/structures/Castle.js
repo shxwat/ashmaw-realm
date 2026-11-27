@@ -25,6 +25,13 @@ export class Castle {
     const rng = makeRng(5150);
     const C = WORLD.castle;
     const baseY = height(C.x, C.z);
+    this.group.position.set(C.x, baseY, C.z);
+    this.group.rotation.y = -0.3;
+    this.group.updateMatrixWorld(true);
+    const ground = (x, z) => {
+      const p = this.group.localToWorld(new THREE.Vector3(x, 0, z));
+      return height(p.x, p.z) - baseY;
+    };
 
     this.origin = new THREE.Vector3(C.x, baseY, C.z);
     /** Where the dragon perches. */
@@ -33,8 +40,9 @@ export class Castle {
     const stoneParts = [];
     const woodParts = [];
     const ironParts = [];
+    const roofParts = [];
 
-    // ── curtain wall: an irregular pentagon, broken toward the volcano ──
+    // ── curtain wall: an irregular hexagon, broken toward the volcano ──
     const R = 82;
     const corners = [];
     const sides = 6;
@@ -49,7 +57,7 @@ export class Castle {
       const [x2, z2] = corners[(i + 1) % sides];
       const mx = (x1 + x2) / 2, mz = (z1 + z2) / 2;
       const len = Math.hypot(x2 - x1, z2 - z1);
-      const ang = Math.atan2(x2 - x1, z2 - z1);
+      const ang = -Math.atan2(z2 - z1, x2 - x1);
 
       // The two segments facing the volcano (north-west) are the most ruined.
       const facing = Math.atan2(mx, mz);
@@ -57,32 +65,57 @@ export class Castle {
       const damage = 0.16 + Math.max(0, towardVolcano) * 0.72;
 
       const wallH = 15 - damage * 5;
-      const wall = blockWall(len, wallH, 5.5, { rng, damage, blockW: 3.6, blockH: 1.7, taper: 0.12 });
-      const crown = crenellations(len, 5.5, wallH, { rng, damage: damage * 1.2 });
-      const walkway = damage < 0.5 ? [box(len, 0.6, 6.6, 0, wallH - 0.3, 0)] : [];
-
-      for (const g of [...wall, ...crown, ...walkway]) {
-        g.rotateY(-ang + Math.PI / 2);
-        g.translate(mx, 0, mz);
-        stoneParts.push(g);
+      const runs = i === 0 ? [[-len / 2, -12], [12, len / 2]] : [[-len / 2, len / 2]];
+      for (const [start, end] of runs) {
+        const length = end - start, mid = (start + end) / 2;
+        const wall = blockWall(length, wallH, 5.5, { rng, damage, blockW: 3.6, blockH: 1.7, taper: 0.12 });
+        const crown = crenellations(length, 5.5, wallH, { rng, damage: damage * 1.2 });
+        const walkway = damage < 0.5 ? [box(length, 0.62, 6.6, 0, wallH - 0.15, 0)] : [];
+        const footing = box(length, 3.8, 5.55, 0, -1.87, 0);
+        for (const g of [...wall, ...crown, ...walkway, footing]) {
+          g.translate(mid, 0, 0);
+          g.rotateY(ang);
+          g.translate(mx, 0, mz);
+          // Step each course up the slope beneath it. Wide sills and footings
+          // follow the ground at both ends rather than hanging across it.
+          const pos = g.attributes.position;
+          if (g === footing || walkway.includes(g)) {
+            for (let j = 0; j < pos.count; j++) {
+              pos.setY(j, pos.getY(j) + ground(pos.getX(j), pos.getZ(j)));
+            }
+            g.computeVertexNormals();
+          } else {
+            g.computeBoundingBox();
+            const centre = g.boundingBox.getCenter(new THREE.Vector3());
+            g.translate(0, ground(centre.x, centre.z), 0);
+          }
+          stoneParts.push(g);
+        }
       }
 
       // Corner tower at each vertex.
       const t = tower(9 - damage * 2, 26 - damage * 12, {
         segments: 14, rng, damage, roof: damage < 0.42, crenel: true,
       });
-      for (const g of t.parts) { g.translate(x1, 0, z1); stoneParts.push(g); }
+      const base = ground(x1, z1) - 0.55;
+      for (const g of t.parts) { g.translate(x1, base, z1); stoneParts.push(g); }
+      for (const g of t.roofParts) { g.translate(x1, base, z1); roofParts.push(g); }
     }
 
     // ── gatehouse (south-east, facing the bridge to the village) ────────
-    const gateA = 0.9;
-    const gx = Math.cos(gateA) * R * 0.95, gz = Math.sin(gateA) * R * 0.95;
+    const gx = (corners[0][0] + corners[1][0]) / 2, gz = (corners[0][1] + corners[1][1]) / 2;
+    const gateY = ground(gx, gz) - 0.3;
+    const gateAngle = -Math.atan2(corners[1][1] - corners[0][1], corners[1][0] - corners[0][0]);
+    const placeAtGate = (g) => { g.rotateY(gateAngle); g.translate(gx, gateY, gz); return g; };
     {
       const parts = [];
-      parts.push(...blockWall(26, 21, 8, { rng, damage: 0.1, blockW: 3.4 }));
+      for (const g of blockWall(26, 21, 8, { rng, damage: 0.1, blockW: 3.4 })) {
+        g.computeBoundingBox();
+        const centre = g.boundingBox.getCenter(new THREE.Vector3());
+        if ((centre.x / 5.6) ** 2 + (centre.y / 7.6) ** 2 < 1) g.dispose();
+        else parts.push(g);
+      }
       parts.push(...crenellations(26, 8, 21, { rng, damage: 0.2 }));
-      // Gate void framed by a voussoir arch (we build the arch, and simply omit
-      // wall blocks behind it by placing the arch in front of a recess).
       parts.push(...arch(11, 7.5, 1.6, { blocks: 15, depth: 9, rng }));
       parts.push(box(13, 1.4, 9.6, 0, 15.4, 0));
       // Machicolation corbels.
@@ -91,22 +124,15 @@ export class Castle {
       for (const s of [-1, 1]) {
         const t = tower(5.4, 27, { segments: 10, rng, damage: 0.12, roof: true });
         for (const g of t.parts) { g.translate(s * 14.5, 0, 0); parts.push(g); }
+        for (const g of t.roofParts) { g.translate(s * 14.5, 0, 0); roofParts.push(placeAtGate(g)); }
       }
-      for (const g of parts) {
-        g.rotateY(-gateA + Math.PI / 2);
-        g.translate(gx, 0, gz);
-        stoneParts.push(g);
-      }
+      for (const g of parts) stoneParts.push(placeAtGate(g));
       // Portcullis.
       const bars = [];
       for (let i = -4; i <= 4; i++) bars.push(box(0.35, 12, 0.35, i * 1.25, 6, 0));
       for (let j = 0; j < 5; j++) bars.push(box(11, 0.3, 0.3, 0, 1.6 + j * 2.4, 0));
-      for (const g of bars) {
-        g.rotateY(-gateA + Math.PI / 2);
-        g.translate(gx, 0, gz);
-        ironParts.push(g);
-      }
-      this._gateLocal = new THREE.Vector3(gx, 0, gz);
+      for (const g of bars) ironParts.push(placeAtGate(g));
+      this._gateLocal = new THREE.Vector3(gx, gateY, gz);
     }
 
     // ── the keep ───────────────────────────────────────────────────────
@@ -159,7 +185,9 @@ export class Castle {
     }
 
     // ── courtyard, stairs, chapel shell ────────────────────────────────
-    stoneParts.push(box(150, 1.2, 150, 0, -0.4, 0));
+    // The open court follows the mesa. The chapel and keep alone need a
+    // raised floor; a single square slab used to project across the hillside.
+    stoneParts.push(box(36.2, 1.4, 29, -26, -0.53, -14));
     {
       const st = stairs(14, 1.1, 1.5, 12, { rng });
       for (const g of st) { g.translate(gx * 0.55, 0, gz * 0.55); stoneParts.push(g); }
@@ -183,15 +211,17 @@ export class Castle {
       for (let i = 0; i < 7; i++) {
         const a = rng() * TAU;
         const rr = R * (0.55 + rng() * 0.3);
-        const beam = box(0.7, 0.7, 9 + rng() * 7, Math.cos(a) * rr, 1.2 + rng() * 9, Math.sin(a) * rr, rng() * TAU);
-        beam.rotateZ((rng() - 0.5) * 0.7);
+        const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
+        const beam = box(0.7, 0.7, 9 + rng() * 7, 0, 0, 0, rng() * TAU);
+        beam.rotateZ((rng() - 0.5) * 0.12);
+        beam.translate(x, ground(x, z) + 0.38, z);
         woodParts.push(beam);
       }
       for (const s of [-1, 1]) {
         const door = box(5.4, 11, 0.7, 0, 5.5, 0);
         door.rotateY(s * 0.55);
-        door.translate(gx + s * 2.6, 0, gz);
-        woodParts.push(door);
+        door.translate(s * 4.2, 0, -3.5);
+        woodParts.push(placeAtGate(door));
       }
     }
 
@@ -199,11 +229,10 @@ export class Castle {
     const stone = meshFrom(stoneParts, materials.get('stone'), { name: 'CastleStone' });
     const wood = meshFrom(woodParts, materials.get('woodDark'), { name: 'CastleTimber' });
     const iron = meshFrom(ironParts, materials.get('iron'), { name: 'CastleIron' });
-    for (const m of [stone, wood, iron]) if (m) this.group.add(m);
+    const roofs = meshFrom(roofParts, materials.get('tile'), { name: 'CastleRoofs' });
+    for (const m of [stone, wood, iron, roofs]) if (m) this.group.add(m);
 
-    this.group.add(Rocks.scree(materials, rng, 0, 0, 96, 40));
-    this.group.position.set(C.x, baseY, C.z);
-    this.group.rotation.y = -0.3;
+    this.group.attach(Rocks.scree(materials, rng, C.x, C.z, 96, 40));
 
     // Landmarks must be resolved *after* the group transform, or the dragon
     // lands next to the tower instead of on it.
@@ -275,7 +304,7 @@ export class Castle {
     g.add(bowl, legs, coals);
     g.position.set(x, 0, z);
     const light = new THREE.PointLight(0xff8b3a, 30, 70, 2);
-    light.position.set(x, 5, z);
+    light.position.set(0, 4.0, 0);
     g.add(light);
     return { group: g, light, world: new THREE.Vector3() };
   }

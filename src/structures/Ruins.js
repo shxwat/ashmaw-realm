@@ -50,15 +50,29 @@ function buildGuardian(rng) {
     parts.push(paw);
   }
 
-  // Neck: a tapering stack, curving up and forward.
-  let ny = 7.6, nz = 1.0, nr = 1.15;
-  for (let i = 0; i < 7; i++) {
-    const seg = new THREE.CylinderGeometry(nr * 0.88, nr, 1.15, 8);
-    seg.rotateX(-0.34 - i * 0.05);
-    seg.translate(0, ny, nz);
-    parts.push(seg);
-    ny += 0.95; nz += 0.42; nr *= 0.9;
+  // A continuous neck keeps the silhouette of weathered, carved stone.
+  const ny = 14.25, nz = 3.94;
+  const spine = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 6.8, 0.35),
+    new THREE.Vector3(0, 9.2, 1.50),
+    new THREE.Vector3(0, 12.0, 2.38),
+    new THREE.Vector3(0, ny + 0.22, nz + 0.35),
+  ]);
+  const rings = 14, sides = 8;
+  const neck = new THREE.TubeGeometry(spine, rings, 1.35, sides);
+  const skin = neck.attributes.position;
+  for (let ring = 0; ring <= rings; ring++) {
+    const t = ring / rings;
+    const center = spine.getPointAt(t);
+    const radius = 1 - 0.55 * t;
+    for (let side = 0; side <= sides; side++) {
+      const i = ring * (sides + 1) + side;
+      skin.setXYZ(i, center.x + (skin.getX(i) - center.x) * radius,
+        center.y + (skin.getY(i) - center.y) * radius,
+        center.z + (skin.getZ(i) - center.z) * radius);
+    }
   }
+  parts.push(neck);
 
   // Head.
   const head = new THREE.ConeGeometry(1.05, 3.0, 8);
@@ -127,11 +141,11 @@ function buildBridge(rng, { span, deckY, gorge, piers = 2, damage = 0.15 }) {
     const x = (t - 0.5) * span;
     const y = deckY + Math.sin(t * Math.PI) * rise;
     if (rng() < damage * 0.35 && t > 0.25 && t < 0.75) continue;   // a hole in the deck
-    parts.push(box(2.9, 0.8, 9, x, y, 0));
+    parts.push(box(span / n - 0.03, 0.8, 9, x, y, 0));
     // Parapets.
     for (const s of [-1, 1]) {
       if (rng() < damage * 0.9) continue;
-      parts.push(box(2.7, 1.5, 0.8, x, y + 1.1, s * 4.1));
+      parts.push(box(span / n - 0.04, 1.5, 0.8, x, y + 1.1, s * 4.1));
     }
   }
 
@@ -199,8 +213,8 @@ export class Ruins {
 
     // Architrave fragments over the intact (front) end.
     for (let i = 0; i < 3; i++) {
-      parts.push(box(11, 1.6, 3.2, -14 + i * 5.4, floorY + 14.4, -12));
-      parts.push(box(11, 1.6, 3.2, -14 + i * 5.4, floorY + 14.4, 12));
+      parts.push(box(5.38, 1.6, 3.2, -16.3 + i * 5.4, floorY + 14.4, -12));
+      parts.push(box(5.38, 1.6, 3.2, -16.3 + i * 5.4, floorY + 14.4, 12));
     }
     // Pediment shards.
     const ped = box(15, 5.5, 3.0, -14, floorY + 17.6, -12);
@@ -232,9 +246,9 @@ export class Ruins {
 
     const mesh = meshFrom(parts, materials.get('stone'), { name: 'TempleStone' });
     if (mesh) g.add(mesh);
-    g.add(Rocks.scree(materials, rng, 0, 0, 26, 26));
     g.position.set(T.x, y, T.z);
     g.rotation.y = 0.42;
+    g.attach(Rocks.scree(materials, rng, T.x, T.z, 26, 26));
     return g;
   }
 
@@ -267,7 +281,7 @@ export class Ruins {
     const up = new THREE.Vector3(0, 1, 0);
     for (let i = 0; i < spots.length; i++) {
       const [x, z, ry] = spots[i];
-      const sc = 1.5 + rng() * 0.9;
+      const sc = 0.62 + rng() * 0.43;
       p.set(x, height(x, z) - 0.4, z);
       q.setFromAxisAngle(up, ry + (rng() - 0.5) * 0.2);
       s.setScalar(sc);

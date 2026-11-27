@@ -28,7 +28,7 @@ function barrel(rng) {
   const p = body.attributes.position;
   for (let i = 0; i < p.count; i++) {
     const y = p.getY(i);
-    const bulge = 1 + Math.cos((y / h) * Math.PI) * -0.0 + Math.sin(((y / h) + 0.5) * Math.PI) * 0.16;
+    const bulge = 1 + Math.sin(((y / h) + 0.5) * Math.PI) * 0.16;
     p.setX(i, p.getX(i) * bulge);
     p.setZ(i, p.getZ(i) * bulge);
   }
@@ -139,8 +139,8 @@ function signBracket() {
   return mergeSafe(parts);
 }
 
-function signBoard(rng) {
-  const parts = [box(0.72, 0.5, 0.055, 0, 1.95, 0.92)];
+function signBoard() {
+  const parts = [box(0.72, 0.5, 0.055, 0, -0.25, 0)];
   return mergeSafe(parts);
 }
 
@@ -222,6 +222,7 @@ export class Props {
     const s = new THREE.Vector3();
     const up = new THREE.Vector3(0, 1, 0);
     const nrm = new THREE.Vector3();
+    const instances = {};
 
     for (const [k, cfg] of Object.entries(kinds)) {
       const list = buckets[k];
@@ -231,6 +232,11 @@ export class Props {
       inst.receiveShadow = true;
       inst.name = `Prop_${k}`;
       for (let i = 0; i < list.length; i++) {
+        if (cfg.follows) {
+          instances[cfg.follows].getMatrixAt(i, m);
+          inst.setMatrixAt(i, m);
+          continue;
+        }
         const a = list[i];
         const sc = 0.9 + rng() * 0.3;
         // Sit on the slope, not through it.
@@ -243,6 +249,7 @@ export class Props {
         m.compose(p, q, s);
         inst.setMatrixAt(i, m);
       }
+      instances[k] = inst;
       this.group.add(inst);
     }
   }
@@ -285,7 +292,7 @@ export class Props {
     const plots = village.plots.slice(0, 22).filter(() => rng() > 0.45);
     if (!plots.length) return;
     const bracketGeo = signBracket();
-    const boardGeo = signBoard(rng);
+    const boardGeo = signBoard();
     const brackets = new THREE.InstancedMesh(bracketGeo, materials.get('iron'), plots.length);
     brackets.castShadow = true;
 
@@ -298,25 +305,16 @@ export class Props {
 
     for (let i = 0; i < plots.length; i++) {
       const plot = plots[i];
-      const ry = plot.ry;
-      // Mount on the wall face, pushed out along the plot's facing.
-      const off = 3.4;
-      const x = plot.x + Math.cos(ry + Math.PI / 2) * off;
-      const z = plot.z + Math.sin(ry + Math.PI / 2) * off;
-      p.set(x, height(x, z), z);
-      q.setFromAxisAngle(up, ry + Math.PI / 2);
+      p.copy(plot.signMount);
+      q.setFromAxisAngle(up, plot.ry);
       m.compose(p, q, s);
       brackets.setMatrixAt(i, m);
 
-      // Boards swing, so they are individual meshes with a pivot.
       const pivot = new THREE.Group();
-      pivot.position.set(x, height(x, z), z);
-      pivot.rotation.y = ry + Math.PI / 2;
+      pivot.position.set(0, 2.04, 0.92).applyMatrix4(m);
+      pivot.rotation.y = plot.ry;
       const board = new THREE.Mesh(boardGeo, materials.get('wood'));
       board.castShadow = true;
-      // Re-origin so it swings from the bracket arm, not its own centre.
-      board.geometry = boardGeo;
-      board.position.set(0, 0, 0);
       pivot.add(board);
       this.group.add(pivot);
       this.signBoards.push({ pivot, phase: rng() * TAU });
@@ -330,42 +328,51 @@ export class Props {
     const g = new THREE.Group();
     g.name = 'Laundry';
     let made = 0;
+    const supports = [];
+    const up = new THREE.Vector3(0, 1, 0);
     for (const plot of village.plots) {
       if (made >= 7) break;
       if (rng() > 0.3) continue;
-      const a = plot.ry + Math.PI / 2;
-      const x0 = plot.x + Math.cos(a) * 5.5, z0 = plot.z + Math.sin(a) * 5.5;
-      const x1 = x0 + Math.cos(a + 1.4) * 7, z1 = z0 + Math.sin(a + 1.4) * 7;
-      if (!canBuild(x0, z0) || !canBuild(x1, z1)) continue;
-      const y0 = height(x0, z0), y1 = height(x1, z1);
-
-      const poles = [];
-      poles.push(box(0.11, 3.0, 0.11, 0, 1.5, 0));
-      const poleA = meshFrom(poles, materials.get('woodDark'), { name: 'LaundryPole' });
-      poleA.position.set(x0, y0, z0);
-      const poleB = poleA.clone();
-      poleB.position.set(x1, y1, z1);
-      g.add(poleA, poleB);
-
-      // Three garments hanging from the line.
+      const a = plot.ry;
+      // The line runs along the house, clear of its projecting roof.
+      const start = plot.signMount.clone().add(new THREE.Vector3(-4.8, 0, 2.4).applyAxisAngle(up, a));
+      const end = start.clone().add(new THREE.Vector3(7, 0, 0).applyAxisAngle(up, a));
+      if (!canBuild(start.x, start.z) || !canBuild(end.x, end.z)) continue;
+      for (const p of [start, end]) {
+        p.y = height(p.x, p.z) + 2.90;
+        supports.push(box(0.11, 3, 0.11, p.x, p.y - 1.4, p.z));
+      }
+      const onLine = t => {
+        const p = start.clone().lerp(end, t);
+        p.y -= 4 * t * (1 - t) * 0.22;
+        return p;
+      };
+      for (let i = 0; i < 5; i++) {
+        const p = onLine(i / 5), q = onLine((i + 1) / 5);
+        const delta = q.clone().sub(p);
+        const cord = new THREE.CylinderGeometry(0.029, 0.029, delta.length(), 4, 1, true);
+        cord.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, delta.normalize()));
+        const mid = p.lerp(q, 0.5);
+        cord.translate(mid.x, mid.y, mid.z);
+        supports.push(cord);
+      }
       for (let k = 0; k < 3; k++) {
         const t = 0.22 + k * 0.28;
-        const gx = x0 + (x1 - x0) * t, gz = z0 + (z1 - z0) * t;
-        const gy = (y0 + (y1 - y0) * t) + 2.75 - Math.sin(t * Math.PI) * 0.22;
         const w = 0.75 + rng() * 0.5, h = 0.9 + rng() * 0.6;
         const geo = new THREE.PlaneGeometry(w, h, 5, 6);
-        // Pin the top edge: the wind material flexes on uv.x, so rotate the
-        // plane's UVs into place by building it "sideways" then turning it.
+        const uv = geo.attributes.uv;
+        for (let j = 0; j < uv.count; j++) uv.setXY(j, 1 - uv.getY(j), uv.getX(j));
         geo.translate(0, -h / 2, 0);
-        geo.rotateZ(Math.PI / 2);
-        geo.rotateY(a);
         const mesh = new THREE.Mesh(geo, cloth);
-        mesh.position.set(gx, gy, gz);
+        mesh.position.copy(onLine(t));
+        mesh.rotation.y = a;
         mesh.castShadow = true;
         g.add(mesh);
       }
       made++;
     }
+    const frame = meshFrom(supports, materials.get('woodDark'), { name: 'LaundryLines' });
+    if (frame) g.add(frame);
     this.group.add(g);
   }
 

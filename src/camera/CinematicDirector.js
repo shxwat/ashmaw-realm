@@ -47,10 +47,10 @@ export class CinematicDirector {
       {
         name: 'The Grand Caldera',
         dur: 12, fov: 40,
-        // Dramatic crane sweep over the caldera rim into the magmatic throat.
-        from: V(120, 138, 700),
-        to:   V(35, 164, 505),
-        look: V(vol.x, vol.height * 0.64, vol.z),
+        // Low crane across the ruined keep, with the full cone behind it.
+        from: V(-55, 151, 746),
+        to:   V(10, 177, 551),
+        look: V(vol.x - 26, vol.height * 0.61, vol.z),
         lookTo: V(vol.x, vol.height * 0.72, vol.z),
         ease: 'power1.inOut',
         onEnter: () => w.dragon.animator.circle({ radius: 520, altitude: 420, speed: 44 }),
@@ -59,10 +59,10 @@ export class CinematicDirector {
         name: 'Rivers of Fire',
         dur: 6, fov: 40,
         // Low tracking shot along the lava channel.
-        from: V(-150, 70, -60),
-        to:   V(-40, 46, 130),
-        look: V(-96, 24, 60),
-        lookTo: V(-70, 12, 165),
+        from: V(-12, 86, 142),
+        to:   V(-29, 68, 114),
+        look: V(-145, 39, -14),
+        lookTo: V(-156, 42, -42),
         ease: 'none',
       },
       {
@@ -89,8 +89,8 @@ export class CinematicDirector {
       {
         name: 'The Falls',
         dur: 6, fov: 38,
-        from: V(fal.x - 210, fal.top - 40, fal.z + 190),
-        to:   V(fal.x - 120, WORLD.pool.y + 40, fal.z + 90),
+        from: V(fal.x - 251, fal.top - 47, fal.z + 185),
+        to:   V(fal.x - 163, WORLD.pool.y + 58, fal.z + 115),
         look: V(fal.x - 40, fal.top - 60, fal.z),
         lookTo: V(fal.x - 30, WORLD.pool.y + 20, fal.z),
         ease: 'power1.inOut',
@@ -118,11 +118,8 @@ export class CinematicDirector {
       {
         name: 'Fire From Above',
         dur: 11, fov: 50,
-        // Low angle from the village square, dragon dives and breathes.
-        from: V(vil.x + 34, height(vil.x + 34, vil.z + 40) + 4, vil.z + 40),
-        to:   V(vil.x + 10, height(vil.x + 10, vil.z + 16) + 6, vil.z + 16),
-        look: V(vil.x - 40, 160, vil.z - 120),
-        lookTo: V(vil.x - 20, 90, vil.z - 60),
+        // Keep the jaws and the front of the moving jet in the same frame.
+        track: 'breath',
         ease: 'power1.inOut',
         beats: [
           { at: 1.0, run: () => w.dragon.animator.attack(w.village.plaza) },
@@ -248,10 +245,33 @@ export class CinematicDirector {
 
     const d = this.w.dragon;
 
-    if (s.track === 'dragon' || s.track === 'dragonHead') {
-      const target = s.track === 'dragonHead'
-        ? d.dragon.spine[2].clone()
-        : d.animator.pos.clone();
+    if (s.track === 'dragonHead' || s.track === 'breath') {
+      const hero = d.dragon;
+      const face = V(0, 0, 1).applyQuaternion(hero.head.quaternion);
+      const side = V(1, 0, 0).applyQuaternion(hero.head.quaternion);
+      const target = hero.mouth.position.clone();
+      const portrait = s.track === 'dragonHead';
+      if (this.t === dt) {
+        // Pick the lit cheek on the cut; hold that side throughout the pass.
+        this._cheek = side.dot(this.w.sunDir) < 0 ? -1 : 1;
+      }
+      const pos = target.clone()
+        .addScaledVector(face, portrait ? 24 : 61)
+        .addScaledVector(side, (portrait ? 27 : 228) * this._cheek);
+      pos.y += portrait ? 4.8 : 33;
+      pos.y = Math.max(pos.y, height(pos.x, pos.z) + 5);
+      if (portrait) target.addScaledVector(face, -3);
+      else target.addScaledVector(hero.mouthDir, 51);
+      this.rig.setDesired(pos, target, { smoothing: 0.00002, targetSmoothing: 0.00002, fov: s.fov });
+      if (this.t === dt) {
+        this.rig.camera.position.copy(pos);
+        this.rig.focus.copy(target);
+      }
+      return;
+    }
+
+    if (s.track === 'dragon') {
+      const target = d.animator.pos.clone();
       const o = s.orbit;
       const a = this.t * o.speed + 1.2;
       const pos = target.clone().add(V(
@@ -262,7 +282,7 @@ export class CinematicDirector {
       const ground = height(pos.x, pos.z) + 8;
       pos.y = Math.max(pos.y, ground);
       this.rig.setDesired(pos, target, {
-        smoothing: s.track === 'dragonHead' ? 0.0009 : 0.0016,
+        smoothing: 0.0016,
         targetSmoothing: 0.0006,
         fov: s.fov,
       });

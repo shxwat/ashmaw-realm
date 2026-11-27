@@ -31,7 +31,7 @@ export const TIERS = {
     cloudCount: 26,
     torchLights: 5,
     envResolution: 128,
-    post: { bloom: true, ssao: false, dof: false, godrays: true, grain: true, ca: true, mblur: false, aa: 'fxaa' },
+    post: { bloom: true, ssao: false, dof: false, godrays: true, grain: false, ca: false, mblur: false, aa: 'fxaa' },
   },
   medium: {
     label: 'MEDIUM',
@@ -57,7 +57,7 @@ export const TIERS = {
     cloudCount: 38,
     torchLights: 5,
     envResolution: 256,
-    post: { bloom: true, ssao: false, dof: false, godrays: true, grain: true, ca: false, mblur: false, aa: 'fxaa' },
+    post: { bloom: true, ssao: false, dof: false, godrays: true, grain: false, ca: false, mblur: false, aa: 'fxaa' },
   },
   high: {
     label: 'HIGH',
@@ -85,7 +85,7 @@ export const TIERS = {
     cloudCount: 52,
     torchLights: 6,
     envResolution: 256,
-    post: { bloom: true, ssao: false, dof: false, godrays: true, grain: true, ca: false, mblur: false, aa: 'smaa' },
+    post: { bloom: true, ssao: false, dof: false, godrays: true, grain: false, ca: false, mblur: false, aa: 'smaa' },
   },
   ultra: {
     label: 'ULTRA',
@@ -111,11 +111,11 @@ export const TIERS = {
     cloudCount: 68,
     torchLights: 18,
     envResolution: 512,
-    post: { bloom: true, ssao: true, dof: false, godrays: true, grain: true, ca: true, mblur: false, aa: 'smaa' },
+    post: { bloom: true, ssao: true, dof: false, godrays: true, grain: false, ca: false, mblur: false, aa: 'smaa' },
   },
 };
 
-export function detectTier() {
+export function detectTier(context) {
   const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
   if (mobile) return 'low';
 
@@ -125,8 +125,7 @@ export function detectTier() {
   // Renderer string is the single best signal available to the web.
   let gpu = '';
   try {
-    const c  = document.createElement('canvas');
-    const gl = c.getContext('webgl2') || c.getContext('webgl');
+    const gl = context ?? document.createElement('canvas').getContext('webgl2');
     const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
     if (ext) gpu = (gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '').toLowerCase();
   } catch { /* privacy-restricted; fall through to core count */ }

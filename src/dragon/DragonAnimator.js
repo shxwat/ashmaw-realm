@@ -119,33 +119,17 @@ export class DragonAnimator {
     this.setState('land');
     this.landTarget = target.clone();
 
-    const tl = gsap.timeline();
-    // 1. Bleed speed, drop the gear, widen the wings.
-    tl.to(this.p, {
-      duration: 2.6, ease: 'power2.inOut',
-      speed: 26, flapAmp: 0.55, flapSpeed: 0.7, wingSpread: 1.0, legTuck: 0.15, neckLook: 0.35,
+    gsap.to(this.p, {
+      duration: 1.4, ease: 'sine.out', turnGain: 1.3, neckLook: 0.55,
+      mouthOpen: 0, charge: 0,
     });
-    // 2. Flare: nose up, wings cupped, big slow beats.
-    tl.to(this.p, {
-      duration: 1.6, ease: 'power1.out',
-      speed: 7, flapAmp: 1.7, flapSpeed: 0.5, legTuck: 0.0, neckLook: 0.75,
-    });
-    // 3. Settle.
-    tl.to(this.p, {
-      duration: 1.2, ease: 'power2.out',
-      speed: 0.6, flapAmp: 0.25, flapSpeed: 0.5, wingSpread: 0.12, neckLook: 0.3,
-      onComplete: () => {
-        this.setState('perched');
-        bus.emit(EV.SHAKE, { amplitude: 0.55, duration: 0.9, frequency: 16 });
-      },
-    });
-    this._tl = tl;
   }
 
   takeoff() {
     if (this.state === 'takeoff') return;
     this._kill();
     const wasPerched = this.state === 'perched';
+    this.takeoffOrigin = this.pos.clone();
     this.setState('takeoff');
 
     const tl = gsap.timeline();
@@ -275,22 +259,31 @@ export class DragonAnimator {
       }
       case 'land': {
         const tgt = this.landTarget;
-        // Curved approach: come in downwind, aligned with the tower.
-        const toTarget = new THREE.Vector3().subVectors(tgt, this.pos);
-        const dist = toTarget.length();
-        const approach = clamp(dist / 220, 0, 1);
-        desired.copy(tgt)
-          .addScaledVector(this.forward.clone().setY(0).normalize(), -approach * 90)
-          .setY(lerp(tgt.y + 3, tgt.y + 90, approach));
+        const dx = tgt.x - this.pos.x, dz = tgt.z - this.pos.z;
+        const horizontal = Math.hypot(dx, dz);
+        const remaining = this.pos.distanceTo(tgt);
+        const approach = smoothstep(8, 140, remaining);
+        desired.copy(tgt);
+        desired.y += Math.min(85, horizontal * 0.31);
+        P.speed = clamp(remaining * 0.78, 1.2, 64);
+        P.legTuck = approach;
+        P.wingSpread = 0.36 + 0.64 * smoothstep(1.5, 16, remaining);
+        P.flapAmp = 0.55 + 0.65 * (1 - approach);
+        P.flapSpeed = 0.65 + 0.30 * approach;
+        if (remaining < 1.65 && this.vel.length() < 7) {
+          this.setState('perched');
+          gsap.to(P, { speed: 0, flapAmp: 0.18, wingSpread: 0.12, legTuck: 0,
+            turnGain: 1, duration: 1.1, ease: 'sine.out' });
+          bus.emit(EV.SHAKE, { amplitude: 0.22, duration: 0.65, frequency: 13 });
+        }
         break;
       }
       case 'perched': {
         desired.copy(this.landTarget ?? this.pos);
-        desired.y += 0.4 * Math.sin(this.t * 0.9);   // breathing bob
         break;
       }
       case 'takeoff': {
-        const base = this.landTarget ?? this.pos;
+        const base = this.takeoffOrigin;
         const climb = smoothstep(0.4, 3.6, this.t);
         desired.copy(base)
           .addScaledVector(this.forward.clone().setY(0).normalize(), climb * 220)
@@ -414,6 +407,7 @@ export class DragonAnimator {
       mouthOpen: P.mouthOpen,
       legTuck: grounded ? 0 : P.legTuck,
       charge: P.charge,
+      aimAt: this.state === 'attack' ? this.attackTarget : null,
     });
   }
 
