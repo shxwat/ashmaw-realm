@@ -18,7 +18,7 @@ export const G = {
   uWindTravel:   { value: 0 },
   uGustPhase:    { value: 0 },
 
-  // mood — driven by WeatherSystem, read by lava/fire/sky/foliage
+  // mood — read by lava/fire/sky/foliage
   uEmberMood:    { value: 1.0 },   // volcanic glow multiplier
   uSunDir:       { value: new THREE.Vector3(0.4, 0.35, -0.85) },
   uSunColor:     { value: new THREE.Color(0xffb066) },

@@ -184,7 +184,7 @@ export class CinematicDirector {
   }
 
   next() {
-    // A one-off sequence (the Cataclysm) hands back to the main reel when done.
+    // A one-off sequence (e.g. the eruption) hands back to the main reel when done.
     if (this._main && this.index + 1 >= this.shots.length) {
       this.shots = this._main;
       this._main = null;

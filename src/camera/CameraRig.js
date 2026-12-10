@@ -17,7 +17,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { bus, EV } from '../core/EventBus.js';
-import { WalkController } from './WalkController.js?v=travel';
+import { WalkController } from './WalkController.js';
 import { height, WORLD } from '../world/Heightfield.js';
 import { damp, dampVec3, clamp, lerp, smoothstep, hash11 } from '../utils/MathX.js';
 

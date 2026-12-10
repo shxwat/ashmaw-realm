@@ -60,7 +60,7 @@ async function boot() {
 
   try {
     setProgress(0.1, 'Loading engine…');
-    const { App } = await import('./core/App.js?v=real3');
+    const { App } = await import('./core/App.js');
 
     const app = new App({
       canvas, context, compatibility,

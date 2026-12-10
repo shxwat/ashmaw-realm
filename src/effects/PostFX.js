@@ -20,7 +20,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
-import { CinematicShader } from './CinematicPass.js?v=atmosphere';
+import { CinematicShader } from './CinematicPass.js';
 import { worldToScreen, isInFrontOf, damp, smoothstep } from '../utils/MathX.js';
 import { G } from '../materials/GlobalUniforms.js';
 import { SHARPEN_VERT, SHARPEN_FRAG } from '../shaders/fx/sharpen.glsl.js';

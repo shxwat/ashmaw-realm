@@ -5,6 +5,8 @@
  * Everything that describes *where things are* lives here so the surface pass
  * and the volumetric pass can never disagree about it.
  */
+import { HASH_GLSL } from '../lib/hash.glsl.js';
+
 export const COMMON = /* glsl */`
 precision highp float;
 precision highp sampler3D;
@@ -48,16 +50,7 @@ const mat2  M2 = mat2(0.8, -0.6, 0.6, 0.8);
 
 /* ── hashing & noise ─────────────────────────────────────────────────── */
 
-float hash12(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.x + p3.y) * p3.z);
-}
-vec2 hash22(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.xx + p3.yz) * p3.zy);
-}
+${HASH_GLSL}
 float hash13(vec3 p3) {
   p3 = fract(p3 * 0.1031);
   p3 += dot(p3, p3.zyx + 31.32);

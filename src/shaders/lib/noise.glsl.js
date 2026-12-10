@@ -4,6 +4,8 @@
  * ours: fbm variants, curl, ridged, voronoi and a couple of colour ramps used
  * by lava/fire so the palettes stay consistent across systems.
  */
+import { HASH_GLSL } from './hash.glsl.js';
+
 /**
  * Shared global uniforms.
  *
@@ -124,17 +126,7 @@ vec3 curlNoise(vec3 p){
   return normalize(vec3(x1 - x2, y1 - y2, z1 - z2) / (2.0 * e) + 1e-5);
 }
 
-float hash12(vec2 p){
-  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.x + p3.y) * p3.z);
-}
-vec2 hash22(vec2 p){
-  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.xx + p3.yz) * p3.zy);
-}
-
+${HASH_GLSL}
 /** Voronoi returning (F1, F2) — cell distance and second-nearest, for crust/scales. */
 vec2 voronoi(vec2 p){
   vec2 n = floor(p), f = fract(p);

@@ -6,17 +6,13 @@
 <title>ASHMAW — Realm of the Emberwyrm</title>
 <meta name="description" content="A real-time volcanic island and its dragon, raymarched in the browser. No models, no textures." />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E" />
-<link rel="stylesheet" href="./styles/ui.css?v=natural-light" />
+<link rel="stylesheet" href="./styles/ui.css" />
 <script type="importmap">
 {
   "imports": {
     "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
     "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/",
-    "gsap": "https://cdn.jsdelivr.net/npm/gsap@3.12.5/+esm",
-    "./src/world/Heightfield.js": "./src/world/Heightfield.js?v=smooth-real",
-    "./src/render/HeightBake.js": "./src/render/HeightBake.js?v=smooth-real",
-    "./src/materials/GlobalUniforms.js": "./src/materials/GlobalUniforms.js?v=atmosphere",
-    "./src/render/glsl/common.glsl.js": "./src/render/glsl/common.glsl.js?v=smooth-real"
+    "gsap": "https://cdn.jsdelivr.net/npm/gsap@3.12.5/+esm"
   }
 }
 </script>
@@ -150,6 +146,6 @@
 
 <noscript><p style="color:#fff;font:16px system-ui;padding:2rem">This experience requires JavaScript and WebGL2.</p></noscript>
 
-<script type="module" src="./src/main.js?v=smooth-real"></script>
+<script type="module" src="./src/main.js"></script>
 </body>
 </html>

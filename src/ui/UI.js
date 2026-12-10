@@ -6,7 +6,7 @@
  * app and listens for events. Keyboard and pointer share the same command set.
  */
 import { bus, EV } from '../core/EventBus.js';
-import { MOOD_KEYS as WEATHER_KEYS } from '../core/App.js?v=real3';
+import { MOOD_KEYS as WEATHER_KEYS } from '../core/App.js';
 
 export class UI {
   constructor(app) {

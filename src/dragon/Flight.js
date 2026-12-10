@@ -22,7 +22,7 @@
  * most of that, and the CPU skinning was never the problem — 0.077 ms each.
  */
 import * as THREE from 'three';
-import { Dragon } from './Dragon.js?v=realm-fire-roofs';
+import { Dragon } from './Dragon.js';
 import { DragonAnimator } from './DragonAnimator.js';
 import { WORLD } from '../world/Heightfield.js';
 import { TAU } from '../utils/MathX.js';
