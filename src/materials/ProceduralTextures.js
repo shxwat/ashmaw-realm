@@ -405,7 +405,6 @@ export function buildTextures() {
     size: 256, repeat: 1, normalStrength: 2.2,
     sample: (u, v, n) => {
       const wave = Math.abs(Math.sin(u * Math.PI * 10));
-      const row = Math.floor(v * 12);
       const seam = 1 - smooth(0, 0.06, Math.min((v * 12) % 1, 1 - ((v * 12) % 1)));
       const g = n.fbm(u * 10, v * 10, 10, 4, 113);
       const base = (0.34 + g * 0.14) * (0.62 + wave * 0.5);

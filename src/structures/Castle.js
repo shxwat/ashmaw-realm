@@ -15,7 +15,7 @@ import { TAU } from '../utils/MathX.js';
 import { WORLD, height } from '../world/Heightfield.js';
 import { Rocks } from '../world/Rocks.js';
 import {
-  box, blockWall, crenellations, tower, arch, column, stairs, meshFrom, mergeSafe,
+  box, blockWall, crenellations, tower, arch, column, stairs, meshFrom,
 } from './Blocks.js';
 
 export class Castle {

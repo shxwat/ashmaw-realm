@@ -11,11 +11,10 @@
  * calls for several hundred objects.
  */
 import * as THREE from 'three';
-import * as BGU from 'three/addons/utils/BufferGeometryUtils.js';
-import { makeRng, noise } from '../utils/Noise.js';
-import { TAU, clamp, smoothstep } from '../utils/MathX.js';
+import { makeRng } from '../utils/Noise.js';
+import { TAU } from '../utils/MathX.js';
 import { WORLD, height, canBuild, isOnLava, isOnWater, normalAt } from '../world/Heightfield.js';
-import { box, roofPrism, mergeSafe, meshFrom } from './Blocks.js';
+import { box, mergeSafe, meshFrom } from './Blocks.js';
 
 /* ── individual props ─────────────────────────────────────────────────── */
 

@@ -1,9 +1,10 @@
 # ASHMAW — Realm of the Emberwyrm
 
 A real-time cinematic WebGL fantasy: an ancient volcanic kingdom ruled by a giant
-dragon. ~13k lines across 45 modules, **zero assets of any kind** — no models, no
-textures, no rig. Every mesh, texture, normal map and sprite is synthesised in
-code at boot. The whole repo is ~600 KB of source and two CDN imports.
+dragon. ~15k lines across 61 modules, no models and no rig. Every mesh and
+sprite is synthesised in code at boot; the only files on disk are a handful of
+small CC0 surface textures (`assets/materials/`, ~450 KB) that the procedural
+materials blend in at close range. Everything else is source and two CDN imports.
 
 ```bash
 git clone https://github.com/shxwat/ashmaw-realm && cd ashmaw-realm
@@ -40,26 +41,38 @@ Quality is auto-detected at boot (`detectTier()`) and then adapted at runtime by
 
 ```
 src/
+  main.js      boot screen + dynamic import of the engine
   core/        App (composition root), Settings (quality tiers), EventBus, PerfMonitor
-  loaders/     AssetLoader — GLTF + DRACO + KTX2 + RGBE, wired but unused (see below)
-  shaders/lib/ noise.glsl.js (simplex/fbm/ridged/curl/voronoi + fire & lava ramps)
-               wind.glsl.js  (one gust field shared by all vegetation and cloth)
+  render/      Realm (ray-marched terrain, lava, ocean, sky and volumetrics),
+               HeightBake (bakes the height field into textures for the GPU)
+  shaders/     every line of GLSL lives here; JS modules only import strings
+    lib/         hash, noise (simplex/fbm/ridged/curl/voronoi + ramps), wind
+    realm/       common, sky, world, volume, composite — the Realm passes
+    materials/   onBeforeCompile patches: wind, ambient, distance fade, obsidian hide
+    world/       water, vegetation
+    structures/  hearth smoke
+    dragon/      hide + membrane, fire-breath sparks
+    fx/          atmosphere, rain, cinematic grade, sharpen, lightning, ejecta
   materials/   GlobalUniforms (shared uniform objects), ProceduralTextures (the
-               texture forge), MaterialLibrary (+ injectWind / injectAmbient)
-  scene/       Sky (analytic dome → PMREM env), Clouds (two decks + ground fog)
-  lights/      LightRig — key/fill/rim/caldera/hero, shadow-frustum tracking
-  world/       Heightfield (the canonical landscape), Terrain, Ribbon, Lava,
-               Water, Ocean (Gerstner), Volcano, Rocks, Vegetation, Birds
-  structures/  Blocks (modular masonry kit), Castle, Village, Ruins, Torches
-  dragon/      Dragon (procedural body), DragonAnimator (state machine),
-               Flight (the lesser wyrms), FireBreath
+               texture forge), MaterialLibrary (+ injectWind / injectAmbient), CloudNoise, CanopyAtlas
+  world/       Heightfield (the canonical landscape), Ribbon, Water, Rocks, Vegetation
+  structures/  Blocks (modular masonry kit), Castle, Village, Ruins, Props
+  dragon/      Dragon (rig + per-frame skinning), anatomy (proportions, palette),
+               geometry (skull, jaw, limbs, spade, eyes), skin (textures + materials),
+               DragonAnimator (state machine), Flight (the lesser wyrms), FireBreath
   particles/   Atmosphere (ash/embers/dust/wind/leaves), Rain
   effects/     PostFX (the chain), CinematicPass (the grade)
   camera/      CameraRig, CinematicDirector (shot list), WalkController
-  weather/     WeatherSystem — eight declarative presets, cross-faded
-  events/      Eruption — the multi-system set piece
+  events/      Eruption (the set piece), Ejecta, Lightning
+  audio/       SoundEngine (synthesised, no samples)
   ui/          UI — DOM ↔ event-bus translation only
+lab/           standalone test pages for the dragon and the realm renderer
 ```
+
+**Shaders are data, not code.** No JS module contains GLSL. A material imports
+named strings from `src/shaders/` and splices them in, so a shader can be read,
+diffed and reviewed on its own, and shared chunks (hashes, noise, wind) exist
+exactly once.
 
 **One source of truth for space.** `world/Heightfield.js` exposes `height(x, z)`
 as a pure analytic function. The terrain mesh, every prop placement, the walk
@@ -97,9 +110,10 @@ uniform. So when the dragon breathes, the village walls, the water, the statues
 and the terrain all respond in the same frame — and the heat-distortion post pass
 reads the same origin, so the refraction sits exactly on the flame.
 
-**Lava is three ideas stacked**: fbm sampled at a position that moves downstream
-(plates translate instead of shimmering), voronoi plate boundaries that crack
-open to expose magma, and shear at the banks that drags the crust into streaks.
+**The landscape is not geometry.** Terrain, lava, ocean and sky are one fragment
+shader marching a ray per pixel against the baked height field; the ash column,
+haze and fire are a second, half-resolution pass marching participating media,
+composited with aerial perspective over the mesh layer.
 
 **The texture forge** synthesises every map from *periodic* value noise so it
 tiles seamlessly, writing colour + height + roughness in one pass and deriving
@@ -110,17 +124,13 @@ perfectly registered across channels.
 owns detailed and reduced InstancedMeshes and swaps on camera distance. Three's
 frustum culling then works per tile instead of all-or-nothing on one giant mesh.
 
-**Torches**: 56 flames, 7 lights. The light pool is reassigned to the nearest
-torches each frame with a distance fade, so pool churn is never visible.
-
 ---
 
 ## Post-processing
 
-`RenderPass → SSAO → Bokeh(DoF) → Bloom → CinematicPass → OutputPass → SMAA/FXAA`
+`RealmPass → half-res Bloom → CinematicPass → OutputPass → SMAA/FXAA`
 
-AO must multiply into the beauty pass before bloom reads it; DoF must precede
-bloom or out-of-focus highlights lose their halation; the grade runs on linear
+The grade runs on linear
 HDR so god rays and lens dirt *add* energy rather than clip; ACES tonemap and
 sRGB conversion happen last, then AA on the LDR result.
 
@@ -157,19 +167,15 @@ it creeps back when there's headroom.
   it will not mirror the dragon.
 - **Motion blur is camera-only**, approximated from camera angular velocity —
   there's no velocity buffer, so fast-moving objects don't smear individually.
-- **Volumetric lighting is faked** — god rays are a screen-space radial gather,
-  and "volumetric" fog is soft billboards, not ray-marched media.
+- **God rays are screen-space** — a radial gather in the grade, layered over the
+  ray-marched media, so they vanish when the sun leaves the frame.
 - **Wind displacement isn't in the shadow pass**, so foliage shadows don't sway
   with the leaves. Imperceptible in practice, but it is a real mismatch.
 - **A quality-tier change doesn't rebuild the world.** Tree/particle counts are
   baked at boot; switching tiers changes resolution, shadows, post and light
   pools, not instance counts. Rebuilding would cost a multi-second hitch.
-- **`AssetLoader` is plumbing for assets that don't exist yet.** DRACO/KTX2/RGBE
-  decoders are wired and lazily instantiated, so dropping a compressed glTF into
-  `/assets` and adding it to a manifest is a one-line change — but nothing ships
-  through it today, which is why first paint is instant.
-- **Contact shadows / true AO on foliage** rely on SSAO, which is screen-space
-  and therefore misses off-screen occluders.
+- **No ambient occlusion pass.** Foliage and eaves get no contact darkening
+  beyond what the shadow map and baked vertex colours provide.
 
 ## Bugs worth remembering
 

@@ -25,7 +25,6 @@ import * as THREE from 'three';
 import { Dragon } from './Dragon.js';
 import { DragonAnimator } from './DragonAnimator.js';
 import { WORLD } from '../world/Heightfield.js';
-import { TAU } from '../utils/MathX.js';
 
 /**
  * Orbits are spread across radius, altitude, speed *and* centre so the flight

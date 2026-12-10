@@ -14,7 +14,6 @@ import * as THREE from 'three';
 import { gsap } from 'gsap';
 import { bus, EV } from '../core/EventBus.js';
 import { WORLD, height } from '../world/Heightfield.js';
-import { TAU, lerp, clamp } from '../utils/MathX.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 

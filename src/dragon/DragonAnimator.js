@@ -23,7 +23,7 @@ import * as THREE from 'three';
 import { gsap } from 'gsap';
 import { bus, EV } from '../core/EventBus.js';
 import { WORLD, height } from '../world/Heightfield.js';
-import { TAU, clamp, lerp, damp, smoothstep } from '../utils/MathX.js';
+import { clamp, lerp, damp, smoothstep } from '../utils/MathX.js';
 
 export class DragonAnimator {
   constructor(dragon, { castle, village } = {}) {

@@ -14,7 +14,7 @@
 import * as THREE from 'three';
 import * as BGU from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeRng, noise } from '../utils/Noise.js';
-import { scatterPoints, TAU, clamp, smoothstep } from '../utils/MathX.js';
+import { scatterPoints, TAU, clamp } from '../utils/MathX.js';
 import { G } from '../materials/GlobalUniforms.js';
 import { injectWind } from '../materials/MaterialLibrary.js';
 import { height, canPlant, isOnWater, lavaProximity, WORLD, VILLAGE_LANES, normalAt } from './Heightfield.js';

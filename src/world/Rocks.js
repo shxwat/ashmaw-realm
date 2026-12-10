@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import * as BGU from 'three/addons/utils/BufferGeometryUtils.js';
 import { makeRng } from '../utils/Noise.js';
-import { scatterPoints, TAU, clamp } from '../utils/MathX.js';
+import { scatterPoints, TAU } from '../utils/MathX.js';
 import { height, slopeAt, isOnWater, isOnLava, WORLD, normalAt } from './Heightfield.js';
 
 function deform(geo, rng, amount = 0.42, stretch = [1, 1, 1]) {

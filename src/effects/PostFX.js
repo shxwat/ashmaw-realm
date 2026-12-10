@@ -1,11 +1,9 @@
 /**
  * Post-processing chain.
  *
- *   RenderPass → SSAO → Bokeh(DoF) → Bloom → Cinematic → Output → SMAA/FXAA
+ *   RealmPass → half-res Bloom → Cinematic → Output → SMAA/FXAA
  *
- * Ordering rationale: AO must multiply into the beauty pass before bloom reads
- * it, DoF has to happen before bloom or out-of-focus highlights lose their
- * halation, and the Cinematic grade runs on linear HDR so god rays and lens
+ * Ordering rationale: the Cinematic grade runs on linear HDR so god rays and lens
  * dirt add energy rather than clip. OutputPass does the ACES tonemap + sRGB
  * conversion last, then AA on the LDR result.
  *
