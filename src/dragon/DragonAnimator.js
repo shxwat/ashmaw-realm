@@ -114,7 +114,8 @@ export class DragonAnimator {
 
   /** Full landing sequence onto the castle tower (or any point). */
   land(target = this.castle?.perch) {
-    if (!target || this.state === 'land' || this.state === 'perched') return;
+    if (!target || (this.landTarget?.equals(target) &&
+      (this.state === 'land' || this.state === 'perched'))) return;
     this._kill();
     this.setState('land');
     this.landTarget = target.clone();
@@ -329,7 +330,10 @@ export class DragonAnimator {
       if (sp > 1e-4) this.vel.multiplyScalar(lerp(sp, Math.max(P.speed, 2), 1 - Math.pow(0.02, dt)) / sp);
       this.pos.addScaledVector(this.vel, dt);
 
-      const ground = height(this.pos.x, this.pos.z) + 14;
+      const flare = this.state === 'land'
+        ? smoothstep(2.0, 25.0, Math.hypot(this.pos.x - this.landTarget.x, this.pos.z - this.landTarget.z))
+        : 1;
+      const ground = height(this.pos.x, this.pos.z) + lerp(1.35, 14, flare);
       if (this.pos.y < ground) {
         this.pos.y = damp(this.pos.y, ground, 0.0005, dt);
         this.vel.y = Math.max(this.vel.y, 0);

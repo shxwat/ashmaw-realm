@@ -8,7 +8,7 @@
  *
  *   sky lookup ──┐
  *                ▼
- *   surface pass (reduced res) ─► blit colour + depth ─► meshes drawn over it
+ *   surface pass ───────────────────────────────► meshes in the same target
  *                                                              │
  *                              volumetric pass (half res) ◄── depth
  *                                        │
@@ -21,9 +21,9 @@
 import * as THREE from 'three';
 import { bakeField, buildNoise3D, FIELD } from './HeightBake.js';
 import { COMMON, FULLSCREEN_VERT, RAY_SETUP } from './glsl/common.glsl.js';
-import { SKY_LUT_FRAG } from './glsl/sky.glsl.js';
-import { WORLD_FRAG } from './glsl/world.glsl.js';
-import { VOLUME_FRAG } from './glsl/volume.glsl.js';
+import { SKY_LUT_FRAG } from './glsl/sky.glsl.js?v=atmosphere';
+import { WORLD_FRAG } from './glsl/world.glsl.js?v=real3';
+import { VOLUME_FRAG } from './glsl/volume.glsl.js?v=smooth-real';
 import { WORLD, height } from '../world/Heightfield.js';
 
 const tri = () => {
@@ -110,51 +110,6 @@ void main() {
 }
 `;
 
-const BLIT_FRAG = /* glsl */`
-precision highp float;
-in vec2 vUv;
-uniform highp sampler2D tWorld;
-uniform highp sampler2D tWorldDepth;
-uniform bool uWorldNative;
-uniform mat4 uProj;
-uniform mat4 uInvProj;
-uniform mat4 uCamWorld;
-uniform vec3 uCamFwd;
-void main() {
-  ivec2 size = textureSize(tWorld, 0);
-  ivec2 pixel = clamp(ivec2(vUv * vec2(size)), ivec2(0), size - 1);
-  vec4 nearest = texelFetch(tWorld, pixel, 0);
-  vec4 w = nearest;
-  if (!uWorldNative) {
-    vec2 st = vUv * vec2(size) - 0.5, f = fract(st);
-    ivec2 base = ivec2(floor(st));
-    vec4 sum = vec4(0);
-    float weight = 0.0;
-    for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
-      vec4 v = texelFetch(tWorld, clamp(base + ivec2(i,j), ivec2(0), size - 1), 0);
-      float delta = abs(v.a - nearest.a) / max(1.0, min(v.a, nearest.a));
-      vec2 wxy = mix(1.0 - f, f, vec2(i,j));
-      float k = wxy.x * wxy.y * (1.0 - smoothstep(0.025, 0.12, delta));
-      sum += vec4(v.rgb, 1.0 / max(v.a, 0.01)) * k;
-      weight += k;
-    }
-    w = vec4(sum.rgb / weight, weight / sum.a);
-  }
-  if (uWorldNative) {
-    gl_FragDepth = texelFetch(tWorldDepth, pixel, 0).r;
-    gl_FragColor = vec4(w.rgb, 1.0);
-    return;
-  }
-  float t = w.a;
-  vec4 v = uInvProj * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
-  vec3 rd = normalize((uCamWorld * vec4(v.xyz / v.w, 0.0)).xyz);
-  float zv = t * dot(rd, uCamFwd);
-  float ndc = uProj[3][2] / zv - uProj[2][2];
-  gl_FragDepth = t >= 59000.0 ? 1.0 : clamp(ndc * 0.5 + 0.5, 0.0, 0.999999);
-  gl_FragColor = vec4(w.rgb, 1.0);
-}
-`;
-
 const ENV_FRAG = /* glsl */`
 precision highp float;
 uniform sampler2D tSky;
@@ -173,9 +128,8 @@ void main() {
 `;
 
 export class Realm {
-  constructor(renderer, { worldScale = 1, volScale = 0.5, quality = 1 } = {}) {
+  constructor(renderer, { volScale = 0.5, quality = 1 } = {}) {
     this.renderer = renderer;
-    this.worldScale = worldScale;
     this.volScale = volScale;
 
     const V = WORLD.volcano;
@@ -197,6 +151,8 @@ export class Realm {
       uSunDir: { value: this.sunDir },
       uSunCol: { value: new THREE.Vector3(1, 1, 1) },
       uSunColHigh: { value: new THREE.Vector3(1, 1, 1) },
+      uMoonDir: { value: new THREE.Vector3(0, -1, 0) },
+      uMoonCol: { value: new THREE.Vector3() },
       uNight: { value: 0 },
       uMaxH: { value: 400 },
       uVent: { value: this.vent },
@@ -204,14 +160,19 @@ export class Realm {
       uErupt: { value: 0 },
       uLavaTravel: { value: 0 },
       uPlumeTravel: { value: 0 },
+      uBlast: { value: new THREE.Vector4(-1, 0, 0, 0) },
       uLavaFront: { value: -1 },
       uFlash: { value: new THREE.Vector4(0, 0, 0, 0) },
+      uFlashSpan: { value: new THREE.Vector3() },
       uFire: { value: new THREE.Vector4(0, -999, 0, 0) },
       uFireDir: { value: new THREE.Vector3(0, -1, 0) },
       uFireLen: { value: 160 },
+      uFireCut: { value: -160 },
       uWind: { value: new THREE.Vector3(0.82, 9, 0.57) },
+      uWindTravel: { value: 0 },
       uFog: { value: new THREE.Vector3(0.00010, 0.0040, 0.35) },
       uHazeTint: { value: new THREE.Vector3(1, 1, 1) },
+      uAsh: { value: 0 },
       uQuality: { value: quality },
       uShadowBlob: { value: new THREE.Vector4(0, 0, 0, 0) },
       // volumetrics
@@ -242,7 +203,8 @@ export class Realm {
     this.nightTint = new THREE.Vector3(0.0016, 0.0030, 0.0075);
     this.skyMat = new THREE.ShaderMaterial({
       vertexShader: FULLSCREEN_VERT, fragmentShader: SKY_LUT_FRAG,
-      uniforms: { uSunDir: this.U.uSunDir, uNight: this.U.uNight, uNightTint: { value: this.nightTint } },
+      uniforms: { uSunDir: this.U.uSunDir, uMoonDir: this.U.uMoonDir, uMoonCol: this.U.uMoonCol,
+        uNight: this.U.uNight, uAsh: this.U.uAsh, uNightTint: { value: this.nightTint } },
       depthTest: false, depthWrite: false,
     });
     this.U.tSky.value = this.skyRT.texture;
@@ -250,13 +212,13 @@ export class Realm {
     // ── passes ─────────────────────────────────────────────────────────
     this.worldMat = mat(WORLD_FRAG, {
       tRock: { value: null }, tRockNormal: { value: null },
+      tWoodland: { value: null }, tWoodlandNormal: { value: null },
+      uWoodlandScan: { value: false },
       uScannedSurface: { value: false }, uPixelAngle: { value: 0.0015 },
       tSunShadow: { value: null }, uSunShadowMatrix: { value: new THREE.Matrix4() },
       uSunShadowTexel: { value: new THREE.Vector2() }, uHasSunShadow: { value: false },
     }, { depthTest: true, depthWrite: true, depthFunc: THREE.AlwaysDepth });
     this.volMat = mat(VOLUME_FRAG, { tDepth: { value: null } });
-    this.blitMat = mat(BLIT_FRAG, { tWorld: { value: null }, tWorldDepth: { value: null }, uWorldNative: { value: true } },
-      { depthTest: true, depthWrite: true, depthFunc: THREE.AlwaysDepth });
     this.compMat = mat(COMPOSITE_FRAG, { tScene: { value: null }, tDepth: { value: null }, tVol: { value: null } });
 
     // ── environment map for the meshes ─────────────────────────────────
@@ -277,6 +239,8 @@ export class Realm {
     this._envAge = 99;
     this._envSun = new THREE.Vector3();
     this._envGlow = -1;
+    this._envAsh = -1;
+    this._skyAsh = -1;
 
     this.setSize(1, 1);
   }
@@ -294,16 +258,9 @@ export class Realm {
   setSize(w, h) {
     w = Math.max(2, Math.floor(w)); h = Math.max(2, Math.floor(h));
     this.w = w; this.h = h;
-    const ww = Math.max(2, Math.round(w * this.worldScale)), wh = Math.max(2, Math.round(h * this.worldScale));
     const vw = Math.max(2, Math.round(w * this.volScale)), vh = Math.max(2, Math.round(h * this.volScale));
 
-    this.blitMat.uniforms.uWorldNative.value = ww === w && wh === h;
-    this.worldRT?.dispose(); this.sceneRT?.dispose();
-    this.worldRT = new THREE.WebGLRenderTarget(ww, wh, {
-      type: THREE.HalfFloatType, depthBuffer: true,
-      minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
-    });
-    this.worldRT.depthTexture = new THREE.DepthTexture(ww, wh, THREE.UnsignedIntType);
+    this.sceneRT?.dispose();
     this.sceneRT = new THREE.WebGLRenderTarget(w, h, {
       type: THREE.HalfFloatType, depthBuffer: true,
       minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
@@ -327,14 +284,23 @@ export class Realm {
   }
 
   /** Point the sun somewhere. Everything downstream follows on the next frame. */
-  setSurfaceTextures({ map, normalMap }) {
+  setSurfaceTextures({ map, normalMap }, woodland) {
     const uniforms = this.worldMat.uniforms;
     uniforms.tRock.value = map;
     uniforms.tRockNormal.value = normalMap;
     uniforms.uScannedSurface.value = true;
+    if (woodland?.scanned) {
+      uniforms.tWoodland.value = woodland.map;
+      uniforms.tWoodlandNormal.value = woodland.normalMap;
+      uniforms.uWoodlandScan.value = true;
+    }
   }
 
   setSun(dir) { this.sunDir.copy(dir).normalize(); }
+
+  get keyDirection() {
+    return this.sunDir.y > -0.026 ? this.sunDir : this.U.uMoonDir.value;
+  }
 
   _pass(material, target) {
     this._quad.material = material;
@@ -342,23 +308,31 @@ export class Realm {
     this.renderer.render(this._fsScene, this._cam);
   }
 
-  _updateSky() {
-    if (this._lutSun.distanceToSquared(this.sunDir) < 1e-8 && !this._skyDirty) return false;
+  updateSky() {
+    const ash = this.U.uAsh.value;
+    if (this._lutSun.distanceToSquared(this.sunDir) < 9e-7
+      && Math.abs(ash - this._skyAsh) < 0.003 && !this._skyDirty) return false;
     this._skyDirty = false;
     this._lutSun.copy(this.sunDir);
+    this._skyAsh = ash;
 
     const el = this.sunDir.y;
     this.U.uNight.value = THREE.MathUtils.smoothstep(-el, -0.02, 0.2);
     const s0 = sunTransmittance(this.sunDir, 30);
     const s1 = sunTransmittance(this.sunDir, 2500);
     // Irradiance / π, with the disc softly cut as it crosses the horizon.
-    const k = 22 / Math.PI;
+    const k = (22 / Math.PI) * Math.exp(-ash * 0.72 / Math.max(0.31, el));
     const cut0 = THREE.MathUtils.smoothstep(el, -0.012, 0.03);
     const cut1 = THREE.MathUtils.smoothstep(el, -0.07, -0.02);
     this.U.uSunCol.value.set(s0[0] * k * cut0, s0[1] * k * cut0, s0[2] * k * cut0);
     this.U.uSunColHigh.value.set(s1[0] * k * cut1, s1[1] * k * cut1, s1[2] * k * cut1);
+    const moon = THREE.MathUtils.smoothstep(this.U.uMoonDir.value.y, 0.01, 0.29)
+      * THREE.MathUtils.smoothstep(this.U.uNight.value, 0.18, 0.95) * Math.exp(-ash * 2.1);
+    this.U.uMoonCol.value.set(0.056, 0.076, 0.109).multiplyScalar(moon);
 
+    const previousTarget = this.renderer.getRenderTarget();
     this._pass(this.skyMat, this.skyRT);
+    this.renderer.setRenderTarget(previousTarget);
     return true;
   }
 
@@ -367,14 +341,14 @@ export class Realm {
     this._envAge += dt;
     if (!force && this._envAge < 1.5) return this.envRT?.texture ?? null;
     const glow = this.U.uLavaPower.value * (0.05 + 0.5 * this.U.uErupt.value);
+    const ash = this.U.uAsh.value;
     if (!force && this.envRT && this._envSun.distanceToSquared(this.sunDir) < 0.00002 &&
-        Math.abs(glow - this._envGlow) < 0.018) return this.envRT.texture;
+        Math.abs(glow - this._envGlow) < 0.018 && Math.abs(ash - this._envAsh) < 0.035) return this.envRT.texture;
     this._envAge = 0;
     this._envSun.copy(this.sunDir);
     this._envGlow = glow;
-    const previousTarget = this.renderer.getRenderTarget();
-    this._updateSky();
-    this.renderer.setRenderTarget(previousTarget);
+    this._envAsh = ash;
+    this.updateSky();
     this.envMat.uniforms.uGlow.value.set(1.0 * glow, 0.30 * glow, 0.06 * glow);
     const prev = this.envRT;
     this.envRT = this.pmrem.fromScene(this.envScene, 0, 1, 200);
@@ -401,22 +375,13 @@ export class Realm {
     const prevAuto = r.autoClear;
     r.autoClear = false;
 
-    this._updateSky();
+    this.updateSky();
 
-    // Surface sampling follows the actual FOV and adaptive render resolution.
-    this.worldMat.uniforms.uPixelAngle.value = 2 / (camera.projectionMatrix.elements[5] * this.worldRT.height);
-    this._pass(this.worldMat, this.worldRT);
-
-    // colour + depth into the scene target, then meshes
-    this.blitMat.uniforms.tWorld.value = this.worldRT.texture;
-    this.blitMat.uniforms.tWorldDepth.value = this.worldRT.depthTexture;
-    r.setRenderTarget(this.sceneRT);
-    r.clear(true, true, false);
-    this._pass(this.blitMat, this.sceneRT);
-    if (scene) {
-      r.setRenderTarget(this.sceneRT);
-      r.render(scene, camera);
-    }
+    // The fullscreen terrain shader writes every color and depth pixel.
+    // Draw meshes into that same buffer so they keep native depth precision.
+    this.worldMat.uniforms.uPixelAngle.value = 2 / (camera.projectionMatrix.elements[5] * this.sceneRT.height);
+    this._pass(this.worldMat, this.sceneRT);
+    if (scene) r.render(scene, camera);
 
     // Three renders the scene's shadow map during the mesh pass. Preserve
     // that texture and its matching transform together for the next surface
@@ -445,8 +410,8 @@ export class Realm {
   }
 
   dispose() {
-    for (const t of [this.skyRT, this.worldRT, this.sceneRT, this.volRT, this.envRT]) t?.dispose();
-    for (const m of [this.skyMat, this.worldMat, this.volMat, this.blitMat, this.compMat, this.envMat]) m.dispose();
+    for (const t of [this.skyRT, this.sceneRT, this.volRT, this.envRT]) t?.dispose();
+    for (const m of [this.skyMat, this.worldMat, this.volMat, this.compMat, this.envMat]) m.dispose();
     this.pmrem.dispose();
     this.U.tBounds.value?.dispose(); this.U.tField.value?.dispose(); this.U.tMask.value?.dispose(); this.U.tNoise3.value?.dispose();
   }

@@ -68,6 +68,39 @@ export function crenellations(length, thickness, y, { merlon = 1.9, gap = 1.5, r
   return parts;
 }
 
+function turretRoof(radius, base, height, sides) {
+  const positions = [], normals = [], uvs = [], indices = [];
+  const repeats = Math.max(2, Math.round(TAU * radius / 7));
+  const slopeLength = Math.hypot(radius, height);
+  const add = (x, y, z, nx, ny, nz, u, v) => {
+    positions.push(x, y, z);
+    normals.push(nx, ny, nz);
+    uvs.push(u, v);
+  };
+  for (let i = 0; i < sides; i++) {
+    const t0 = i / sides, t1 = (i + 1) / sides;
+    const a0 = t0 * TAU, a1 = t1 * TAU, mid = (a0 + a1) * 0.5;
+    const x0 = Math.sin(a0), z0 = Math.cos(a0);
+    const x1 = Math.sin(a1), z1 = Math.cos(a1);
+    const radial = height / slopeLength, up = radius / slopeLength;
+    const j = positions.length / 3;
+    add(x0 * radius, base, z0 * radius, x0 * radial, up, z0 * radial, t0 * repeats, 0);
+    add(x1 * radius, base, z1 * radius, x1 * radial, up, z1 * radial, t1 * repeats, 0);
+    add(0, base + height, 0, Math.sin(mid) * radial, up, Math.cos(mid) * radial,
+      (t0 + t1) * 0.5 * repeats, slopeLength / 5);
+    add(x0 * radius, base, z0 * radius, 0, -1, 0, x0 * 0.5 + 0.5, z0 * 0.5 + 0.5);
+    add(x1 * radius, base, z1 * radius, 0, -1, 0, x1 * 0.5 + 0.5, z1 * 0.5 + 0.5);
+    add(0, base, 0, 0, -1, 0, 0.5, 0.5);
+    indices.push(j, j + 1, j + 2, j + 4, j + 3, j + 5);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  return geometry;
+}
+
 /** Round tower: tapered drum, string course, machicolation ring, conical roof. */
 export function tower(radius, h, {
   segments = 12, rng = Math.random, damage = 0, roof = true, crenel = true, taper = 0.86,
@@ -101,9 +134,8 @@ export function tower(radius, h, {
 
   if (roofed) {
     const rh = radius * 2.1;
-    const cone = new THREE.ConeGeometry(radius * 1.24, rh, segments, 2);
-    cone.translate(0, drumH - 0.18 + rh / 2, 0);
-    roofParts.push(cone);
+    // One uninterrupted slope per side, with a sealed soffit under the eave.
+    roofParts.push(turretRoof(radius * 1.24, drumH - 0.18, rh, Math.max(18, segments)));
     const finial = new THREE.CylinderGeometry(0.12, 0.12, 3, 5);
     finial.translate(0, drumH - 0.18 + rh + 1.4, 0);
     parts.push(finial);

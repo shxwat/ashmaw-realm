@@ -13,10 +13,10 @@
 import * as THREE from 'three';
 import { makeRng, noise } from '../utils/Noise.js';
 import { TAU, clamp, hash11 } from '../utils/MathX.js';
-import { WORLD, height, canBuild, isOnLava, isOnWater } from '../world/Heightfield.js';
-import { buildRibbon } from '../world/Ribbon.js';
+import { WORLD, VILLAGE_LANES, height, canBuild, isOnLava, isOnWater } from '../world/Heightfield.js';
 import { box, roofPrism, meshFrom, mergeSafe } from './Blocks.js';
 import { G } from '../materials/GlobalUniforms.js';
+import { cloudNoise } from '../materials/CloudNoise.js';
 
 /* ── one cottage ──────────────────────────────────────────────────────── */
 
@@ -38,7 +38,16 @@ function buildCottage(rng, detail, profile) {
 
   // Give each storey its own shell. Timber sits proud of the plaster and
   // meets at the joints, so distant views do not resolve competing faces.
-  plaster.push(box(w, h - 0.88, d, 0, (h + 0.88) / 2, 0));
+  const shell = box(w, h - 0.88, d, 0, (h + 0.88) / 2, 0);
+  if (profile.wall === 'sandstone') {
+    const uv = shell.attributes.uv;
+    for (let i = 0; i < uv.count; i++) {
+      const face = Math.floor(i / 4);
+      uv.setXY(i, uv.getX(i) * (face < 2 ? d : w) / 2.65 + 0.31 * face,
+        uv.getY(i) * (h - 0.88) / 2.65);
+    }
+  }
+  plaster.push(shell);
   if (storeys === 2) plaster.push(box(roofW, h, roofD, 0, h * 1.5, 0));
   foundation.push(box(w + 0.40, 2.64, d + 0.40, 0, -0.44, 0));
   foundation.push(box(w + 0.54, 0.18, d + 0.54, 0, 0.95, 0));
@@ -106,9 +115,11 @@ function buildCottage(rng, detail, profile) {
   // Chimney.
   const cx = (rng() - 0.5) * w * 0.5;
   const cz = (rng() - 0.5) * d * 0.4;
-  const chimH = roofH + 3.4;
-  const chim = box(1.5, chimH, 1.5, cx, top + chimH / 2 - 0.6, cz);
-  const chimCap = box(1.9, 0.25, 1.9, cx, top + chimH - 0.48, cz);
+  // A real stack clears the ridge by under a metre; a tall square tower on
+  // every cottage is what made the village read as a toy set.
+  const chimH = roofH + 1.15;
+  const chim = box(1.05, chimH, 1.05, cx, top + chimH / 2 - 0.6, cz);
+  const chimCap = box(1.3, 0.2, 1.3, cx, top + chimH - 0.5, cz);
   const chimTop = { x: cx, y: top + chimH - 0.34, z: cz };
 
   // Casements sit inside individual timber bays. Rotate through the faces
@@ -145,11 +156,19 @@ function buildCottage(rng, detail, profile) {
     }
   }
 
-  // One proper entrance, proud of the wall with lintel and stone threshold.
+  // Board joints, a forged latch and a pair of straps remain legible on foot.
   const doorX = -w * 0.25;
   doors.push(box(1.55, 2.45, 0.18, doorX, 1.225, d / 2 + 0.31));
   timber.push(box(1.85, 0.18, 0.24, doorX, 2.54, d / 2 + 0.31));
   foundation.push(box(2.45, 0.32, 1.25, doorX, 0.16, d / 2 + 0.62));
+  const iron = [];
+  for (const y of [0.64, 1.9]) {
+    iron.push(box(0.98, 0.085, 0.065, doorX - 0.21, y, d / 2 + 0.43));
+  }
+  iron.push(box(0.24, 0.11, 0.11, doorX + 0.5, 1.19, d / 2 + 0.46));
+  for (let i = -2; i <= 2; i++) {
+    doors.push(box(0.012, 2.32, 0.025, doorX + i * 0.27 + 0.1, 1.22, d / 2 + 0.402));
+  }
 
   // three drives per-instance tint through vColor, which needs BOTH
   // vertexColors on the material and a base colour attribute on the geometry —
@@ -167,6 +186,7 @@ function buildCottage(rng, detail, profile) {
     roof: mergeSafe(roofParts),
     chimney: mergeSafe([chim, chimCap]),
     doors: mergeSafe(doors),
+    iron: mergeSafe(iron),
     windows: winGeo,
     chimTop, w, d, H: H + roofH,
   };
@@ -181,11 +201,12 @@ export class Village {
     const rng = makeRng(90210);
     const V = WORLD.village;
 
+    this.walkObstacles = [];
     this.plaza = new THREE.Vector3(V.x, height(V.x, V.z), V.z);
 
     // ── plots: three lanes fanning off the plaza ────────────────────
     const plots = [];
-    const lanes = [0.4, 2.1, 4.0];
+    const lanes = VILLAGE_LANES;
     for (const laneA of lanes) {
       const len = 105 + rng() * 45;
       for (let s = 12; s < len; s += 13 + rng() * 9) {
@@ -208,7 +229,7 @@ export class Village {
 
     // ── instance the variants ───────────────────────────────────────
     const profiles = [
-      { width: 10.6, depth: 6.6, height: 4.2, storeys: 1, roof: 2.6, wall: 'stone' },
+      { width: 10.6, depth: 6.6, height: 4.2, storeys: 1, roof: 2.6, wall: 'sandstone' },
       { width: 9.8, depth: 7.1, height: 3.5, storeys: 1, roof: 4.1, wall: 'plaster' },
       { width: 7.1, depth: 6.0, height: 4.6, storeys: 2, roof: 3.3, wall: 'plaster' },
       { width: 6.3, depth: 5.5, height: 3.9, storeys: 1, roof: 3.2, wall: 'plaster' },
@@ -250,6 +271,7 @@ export class Village {
       const iRoof = mk(variant.roof, vi % 2 ? materials.get('thatch') : materials.get('tile'));
       const iChim = mk(variant.chimney, materials.get('stoneDark'));
       const iDoor = mk(variant.doors, materials.get('woodDark'));
+      const iIron = mk(variant.iron, materials.get('iron'), false);
       const iWin = mk(variant.windows, winMat, false);
       if (iWin) {
         iWin.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(list.length * 3), 3);
@@ -264,13 +286,17 @@ export class Village {
         q.setFromAxisAngle(up, p.ry);
         scl.set(s, s * (0.94 + rng() * 0.2), s);
         m.compose(pos, q, scl);
+        this.addWalkObstacle(p.x, p.z, variant.w * s + 0.54, variant.d * s + 0.54, p.ry);
         // Props use the measured wall position and the same house transform.
         p.signMount = new THREE.Vector3(variant.w * 0.40, 0, variant.d / 2 + 0.04).applyMatrix4(m);
-        for (const inst of [iPlaster, iFoundation, iTimber, iRoof, iChim, iDoor, iWin]) inst?.setMatrixAt(i, m);
+        for (const inst of [iPlaster, iFoundation, iTimber, iRoof, iChim, iDoor, iIron, iWin]) inst?.setMatrixAt(i, m);
 
         const age = 0.78 + noise.simplex2(p.x * 0.061, p.z * 0.057) * 0.18;
-        wallColor.setRGB(age * 1.13, age * (0.91 + vi * 0.045), age * (0.76 + vi * 0.071));
-        roofColor.setRGB(age * 1.17, age * 1.04, age * 0.93);
+        // Lime-washed walls: off-white to oatmeal, never peach.
+        wallColor.setRGB(age * 1.00, age * (0.95 + vi * 0.02), age * (0.86 + vi * 0.03));
+        // Weathered clay: fired tiles darken, lichen and soot grey them out.
+        const weather = 0.5 + noise.simplex2(p.x * 0.11 + 7.0, p.z * 0.13) * 0.5;
+        roofColor.setRGB(age * (0.86 - weather * 0.14), age * (0.84 - weather * 0.06), age * (0.82 - weather * 0.04));
         iPlaster?.setColorAt(i, wallColor);
         iRoof?.setColorAt(i, roofColor);
 
@@ -278,7 +304,7 @@ export class Village {
         const c = new THREE.Vector3(variant.chimTop.x, variant.chimTop.y, variant.chimTop.z).applyMatrix4(m);
         this.chimneys.push(c);
       }
-      for (const inst of [iPlaster, iFoundation, iTimber, iRoof, iChim, iDoor, iWin]) if (inst) this.group.add(inst);
+      for (const inst of [iPlaster, iFoundation, iTimber, iRoof, iChim, iDoor, iIron, iWin]) if (inst) this.group.add(inst);
     });
 
     this.houseCount = plots.length;
@@ -288,8 +314,29 @@ export class Village {
     this.group.add(this._buildWell(materials, rng));
     this.group.add(this._buildStalls(materials, rng));
     this.group.add(this._buildFences(materials, rng));
-    this.group.add(this._buildRoads(materials, rng, lanes));
     this._buildHearthSmoke(materials, settings);
+  }
+
+  get walkSpawn() {
+    const V = WORLD.village;
+    const candidates = [[0, 7], [-6, 7], [6, 7], [-8, 0], [8, 0], [0, 12]];
+    const [dx, dz] = candidates.find(([x, z]) => !this.blocksWalking(V.x + x, V.z + z)) ?? [0, 6];
+    return { x: V.x + dx, z: V.z + dz };
+  }
+
+  addWalkObstacle(x, z, width, depth, rotation = 0) {
+    this.walkObstacles.push({
+      x, z, halfX: width / 2 + 0.34, halfZ: depth / 2 + 0.34,
+      cos: Math.cos(rotation), sin: Math.sin(rotation),
+    });
+  }
+
+  blocksWalking(x, z) {
+    return this.walkObstacles.some(o => {
+      const dx = x - o.x, dz = z - o.z;
+      return Math.abs(dx * o.cos - dz * o.sin) < o.halfX &&
+             Math.abs(dx * o.sin + dz * o.cos) < o.halfZ;
+    });
   }
 
   _buildWell(materials, rng) {
@@ -298,9 +345,23 @@ export class Village {
     const V = WORLD.village;
     const y = height(V.x, V.z);
     const parts = [];
-    const ring = new THREE.CylinderGeometry(2.2, 2.4, 1.6, 16, 1, true);
-    ring.translate(0, 0.8, 0);
-    parts.push(ring);
+    this.addWalkObstacle(V.x, V.z, 4.25, 4.25);
+    for (let course = 0; course < 4; course++) {
+      for (let i = 0; i < 20; i++) {
+        const angle = (i + (course % 2) * 0.5) / 20 * TAU;
+        const radius = 2.10 + (3 - course) * 0.055;
+        const block = box(0.675, 0.375, 0.47,
+          radius * Math.cos(angle), 0.21 + course * 0.39, radius * Math.sin(angle), Math.PI / 2 - angle);
+        parts.push(block);
+      }
+    }
+    const inner = new THREE.CylinderGeometry(1.86, 1.96, 1.6, 24, 1, true);
+    inner.scale(-1, 1, 1);
+    inner.translate(0, 0.8, 0);
+    const coping = new THREE.RingGeometry(1.82, 2.35, 24);
+    coping.rotateX(-Math.PI / 2);
+    coping.translate(0, 1.6, 0);
+    parts.push(inner, coping);
     parts.push(box(6.4, 0.5, 6.4, 0, 0.15, 0));
     const stone = meshFrom(parts, materials.get('stone'), { name: 'WellStone' });
     const posts = [];
@@ -331,6 +392,7 @@ export class Village {
         posts.push(box(0.2, 3.2, 0.2, sx * w / 2, 1.6, sz * d / 2));
       }
       posts.push(box(w, 0.28, d, 0, 1.1, 0));
+      this.addWalkObstacle(x, z, w, d, a);
       const wood = meshFrom(posts, materials.get('woodDark'), { name: `Stall${i}` });
       // Awning gets the wind shader for free (cloth material).
       const awn = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.8, d + 1.4, 6, 4), cloth);
@@ -364,6 +426,7 @@ export class Village {
         const post = box(0.18, 1.5, 0.18, x, y + 0.75, z);
         parts.push(post);
         if (i > 0) {
+          this.addWalkObstacle(x - Math.cos(dir) * 1.2, z - Math.sin(dir) * 1.2, 2.5, 0.15, -dir);
           for (const hy of [0.55, 1.15]) {
             const rail = box(2.5, 0.12, 0.1, x - Math.cos(dir) * 1.2, y + hy, z - Math.sin(dir) * 1.2, -dir);
             parts.push(rail);
@@ -374,53 +437,16 @@ export class Village {
     return meshFrom(parts, materials.get('woodDark'), { name: 'Fences' }) ?? new THREE.Group();
   }
 
-  /** Beaten-earth lanes, draped on the terrain. */
-  _buildRoads(materials, rng, lanes) {
-    const g = new THREE.Group();
-    g.name = 'Lanes';
-    const V = WORLD.village;
-    const mat = materials.get('dirt').clone();
-    mat.onBeforeCompile = materials.get('dirt').onBeforeCompile;
-    mat.customProgramCacheKey = materials.get('dirt').customProgramCacheKey;
-    mat.polygonOffset = true;
-    mat.polygonOffsetFactor = -2;
-    mat.polygonOffsetUnits = -2;
-
-    for (const a of lanes) {
-      const pts = [];
-      for (let s = 0; s < 150; s += 15) {
-        const wob = noise.simplex2(s * 0.02, a * 10) * 9;
-        pts.push([
-          V.x + Math.cos(a) * s + Math.cos(a + Math.PI / 2) * wob,
-          V.z + Math.sin(a) * s + Math.sin(a + Math.PI / 2) * wob,
-        ]);
-      }
-      const geo = buildRibbon(pts, {
-        width: 4.2, widthJitter: 0.3, yOffset: 0.14,
-        segmentsPerUnit: 1 / 4, uvScale: 0.25, taperEnds: false,
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.receiveShadow = true;
-      g.add(mesh);
-    }
-    // The road out to the castle bridge.
-    const toCastle = [];
-    for (let t = 0; t <= 1.001; t += 0.1) {
-      const x = V.x + (-40 - V.x) * t;
-      const z = V.z + (300 - V.z) * t;
-      toCastle.push([x + Math.sin(t * 6) * 12, z + Math.cos(t * 5) * 8]);
-    }
-    const road = new THREE.Mesh(buildRibbon(toCastle, {
-      width: 5.5, yOffset: 0.14, segmentsPerUnit: 1 / 5, uvScale: 0.25, taperEnds: false,
-    }), mat);
-    road.receiveShadow = true;
-    g.add(road);
-    return g;
-  }
-
-  /** Thin hearth smoke from every chimney — one Points cloud for all of them. */
+  /**
+   * Wood smoke from the active hearths, in one draw.
+   *
+   * Real chimney smoke is a continuous plume, not a string of puffs: it
+   * climbs a few metres on its own heat, is bent over by the wind into a long
+   * drifting trail that widens and thins, and its colour depends on where the
+   * sun is — blue-grey lit from the front, a bright warm fringe when backlit.
+   */
   _buildHearthSmoke(materials, settings) {
-    const per = 14;
+    const per = settings.tier === 'low' ? 18 : 30;
     const lit = this.chimneys.filter((_, i) => hash11(i + 59) < 0.56).slice(0, 40);
     const count = lit.length * per;
     const geo = new THREE.BufferGeometry();
@@ -441,37 +467,69 @@ export class Village {
       transparent: true, depthWrite: false,
       uniforms: {
         uTime: G.uTime, uWindDir: G.uWindDir, uWindStrength: G.uWindStrength,
-        uSprite: { value: materials.T.smoke }, uPixelHeight: { value: 720 },
+        uLightDir: G.uSunDir, uLightColor: G.uSunColor, uAir: G.uFogColor,
+        uNight: { value: 0 }, uSprite: { value: materials.T.smoke },
+        uNoise: { value: cloudNoise() }, uPixelHeight: { value: 720 },
       },
       vertexShader: /* glsl */`
         attribute float aSeed, aSlice;
-        varying float vFade, vAngle;
+        varying float vFade, vAngle, vAge, vSeed, vBack;
         uniform float uTime, uWindStrength, uPixelHeight;
         uniform vec2 uWindDir;
+        uniform vec3 uLightDir;
         void main() {
-          float age = fract(uTime / (8.5 + 3.0 * aSeed) + aSeed + aSlice);
+          float age = fract(uTime / (16.0 + 7.0 * aSeed) + aSeed + aSlice);
+          float gust = sin(uTime * 0.31 + aSeed * 20.0 - age * 4.0) + 0.5 * sin(uTime * 0.83 + aSeed * 7.0);
           vec3 p = position;
-          p.y += age * (10.0 + 3.0 * aSeed);
-          p.xz += uWindDir * pow(age, 1.5) * (3.2 + 4.5 * aSeed) * uWindStrength;
-          p.xz += vec2(sin(age * 7.0 + aSeed * 20.0), cos(age * 5.0 + aSeed * 30.0)) * age * 0.70;
-          vFade = smoothstep(0.0, 0.055, age) * (1.0 - smoothstep(0.25, 1.0, age));
-          vAngle = aSlice * 41.0 + age * 1.2;
+          // Buoyant rise that slows as the smoke cools and mixes.
+          p.y += (1.0 - exp(-age * 3.2)) * (9.0 + 4.0 * aSeed) + age * (7.0 + 5.0 * aSeed);
+          // Bent over and carried downwind, further the older it is.
+          float carry = age * (10.0 + 8.0 * aSeed + 2.5 * gust) + age * age * 22.0;
+          p.xz += uWindDir * carry * uWindStrength;
+          // Meander across the wind: eddies shed by the roof.
+          p.xz += vec2(-uWindDir.y, uWindDir.x) * (sin(age * 6.0 + aSeed * 47.0 + uTime * 0.2) * (0.6 + age * 3.5) + gust * age * 1.6);
+          vFade = smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.45, 1.0, age));
+          vAngle = aSlice * 31.0 + age * (0.8 + aSeed);
+          vAge = age;
+          vSeed = aSeed + aSlice * 2.3;
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          vec3 toCam = normalize(-mv.xyz);
+          vBack = max(0.0, dot(-toCam, normalize(mat3(viewMatrix) * uLightDir)));
           gl_Position = projectionMatrix * mv;
-          float diameter = 1.3 + 6.8 * age;
-          gl_PointSize = clamp(diameter * uPixelHeight * 0.5 * projectionMatrix[1][1] / max(-mv.z, 1.0), 1.0, 140.0);
+          float diameter = 1.2 + 13.0 * pow(age, 0.8);
+          gl_PointSize = clamp(diameter * uPixelHeight * 0.5 * projectionMatrix[1][1] / max(-mv.z, 1.0), 1.0, 380.0);
         }`,
       fragmentShader: /* glsl */`
-        varying float vFade, vAngle;
+        varying float vFade, vAngle, vAge, vSeed, vBack;
+        uniform vec3 uLightDir, uLightColor, uAir;
+        uniform float uNight;
         uniform sampler2D uSprite;
+        uniform sampler2D uNoise;
         void main() {
           vec2 p = gl_PointCoord - 0.5;
           float c = cos(vAngle), s = sin(vAngle);
           vec2 uv = mat2(c, -s, s, c) * p + 0.5;
-          float density = texture2D(uSprite, uv).a * (1.0 - smoothstep(0.28, 0.5, length(p)));
-          float alpha = density * vFade * 0.22;
-          if (alpha < 0.001) discard;
-          gl_FragColor = vec4(vec3(0.26, 0.235, 0.215), alpha);
+          float shear = texture2D(uNoise, uv * 0.79 + vSeed).r - 0.5;
+          vec2 torn = uv + vec2(shear * 0.32, -shear * 0.22) * (0.35 + vAge);
+          float density = texture2D(uSprite, torn).a;
+          float grain = texture2D(uNoise, torn * 1.65 + vSeed * 0.76).r;
+          float silhouette = 1.0 - smoothstep(0.24, 0.50, length(p));
+          // Dense at the chimney, thinning as it spreads.
+          float thickness = mix(0.36, 0.08, smoothstep(0.0, 0.8, vAge));
+          float alpha = density * silhouette * smoothstep(0.16, 0.66, grain) * vFade * thickness;
+          if (alpha < 0.002) discard;
+          vec3 light = normalize(mat3(viewMatrix) * uLightDir);
+          vec3 normal = normalize(vec3(p.x * 2.4, -p.y * 2.4, 0.48 + grain * 0.55));
+          float wrap = clamp((dot(normal, light) + 0.5) / 1.5, 0.0, 1.0);
+          vec3 sun = min(uLightColor, vec3(2.4));
+          // Fine smoke scatters blue to the side; thin edges glow toward the sun.
+          vec3 ambient = uAir * vec3(1.35, 1.42, 1.55);
+          // Wood smoke: grey, a touch warm and dense at the flue, bluer as it thins.
+          vec3 smoke = mix(vec3(0.36, 0.37, 0.40), vec3(0.27, 0.25, 0.23), smoothstep(0.0, 0.25, 0.25 - vAge));
+          vec3 col = smoke * (ambient + sun * wrap * 0.22);
+          col += sun * pow(vBack, 6.0) * (1.0 - density * 0.7) * 0.55;
+          col = mix(col, col * vec3(0.30, 0.34, 0.42), uNight * 0.6);
+          gl_FragColor = vec4(col, alpha);
         }`,
     });
     const pts = new THREE.Points(geo, mat);
@@ -481,6 +539,7 @@ export class Village {
     };
     pts.frustumCulled = false;
     pts.name = 'HearthSmoke';
+    this.hearthSmoke = pts;
     this.group.add(pts);
   }
 
@@ -490,6 +549,7 @@ export class Village {
    */
   update(dt, elapsed, nightness = 1, disturbance = 0) {
     const base = clamp(nightness, 0, 1);
+    this.hearthSmoke.material.uniforms.uNight.value = base;
     for (const w of this.windowMeshes) {
       const arr = w.mesh.instanceColor.array;
       for (let i = 0; i < w.count; i++) {
@@ -506,5 +566,8 @@ export class Village {
     }
   }
 
-  dispose() { this.group.traverse((o) => o.geometry?.dispose()); }
+  dispose() {
+    this.hearthSmoke.material.dispose();
+    this.group.traverse((o) => o.geometry?.dispose());
+  }
 }

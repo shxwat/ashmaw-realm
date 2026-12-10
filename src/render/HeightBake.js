@@ -25,7 +25,7 @@
  */
 import * as THREE from 'three';
 import {
-  WORLD, LAVA_PATH, RIVER_PATH, LAVA_WIDTH, RIVER_WIDTH, height, distToPath,
+  WORLD, LAVA_PATH, RIVER_PATH, RIVER_WIDTH, height, distToPath, fallsFeederDistance,
 } from '../world/Heightfield.js';
 
 export const FIELD = {
@@ -58,6 +58,9 @@ export function waterDistance(x, z) {
   let d = distToPath(RIVER_PATH, x, z).dist - RIVER_WIDTH * 0.55;
   const P = WORLD.pool;
   d = Math.min(d, Math.hypot(x - P.x, z - P.z) - P.radius * 0.9);
+  if (x > WORLD.falls.lip - 32 && x < WORLD.falls.source + 32 && Math.abs(z - WORLD.falls.z) < 62) {
+    d = Math.min(d, fallsFeederDistance(x, z));
+  }
   return d;
 }
 

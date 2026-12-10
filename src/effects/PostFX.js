@@ -20,9 +20,49 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
-import { CinematicShader } from './CinematicPass.js';
+import { CinematicShader } from './CinematicPass.js?v=atmosphere';
 import { worldToScreen, isInFrontOf, damp, smoothstep } from '../utils/MathX.js';
 import { G } from '../materials/GlobalUniforms.js';
+
+/**
+ * Contrast-adaptive sharpening, after AMD's FidelityFX CAS. The frame is
+ * rendered near 1x and stretched onto a retina panel; this restores edge and
+ * texture definition without ringing, because each pixel's sharpening weight
+ * shrinks as its neighbourhood contrast grows.
+ */
+const SharpenShader = {
+  name: 'CASSharpen',
+  uniforms: { tDiffuse: { value: null }, uTexel: { value: new THREE.Vector2() }, uAmount: { value: 0.55 } },
+  vertexShader: /* glsl */`varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D tDiffuse; uniform vec2 uTexel; uniform float uAmount; varying vec2 vUv;
+    void main() {
+      vec3 b = texture2D(tDiffuse, vUv + vec2(0.0, -uTexel.y)).rgb;
+      vec3 d = texture2D(tDiffuse, vUv + vec2(-uTexel.x, 0.0)).rgb;
+      vec4 e4 = texture2D(tDiffuse, vUv);
+      vec3 e = e4.rgb;
+      vec3 f = texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb;
+      vec3 h = texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb;
+      vec3 mn = min(min(min(d, e), min(f, b)), h);
+      vec3 mx = max(max(max(d, e), max(f, b)), h);
+      vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, 1e-4), 0.0, 1.0));
+      vec3 w = -amp * mix(1.0 / 8.0, 1.0 / 5.0, uAmount);
+      vec3 col = (e + (b + d + f + h) * w) / (1.0 + 4.0 * w);
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), e4.a);
+    }`,
+};
+
+/**
+ * Bloom at half resolution. UnrealBloomPass starts its mip chain at the size
+ * it is given, so at full size its high-pass and first blur levels were the
+ * most expensive passes in the frame. Halation is soft by nature; the halved
+ * chain is indistinguishable and roughly a quarter of the cost.
+ */
+class HalfBloomPass extends UnrealBloomPass {
+  setSize(width, height) {
+    super.setSize(Math.max(2, Math.round(width / 2)), Math.max(2, Math.round(height / 2)));
+  }
+}
 
 /** The realm renders world + meshes + media straight into the composer's buffer. */
 class RealmPass extends Pass {
@@ -72,38 +112,52 @@ export class PostFX {
     this.renderPass = new RealmPass(this.realm, scene, camera);
     this.composer.addPass(this.renderPass);
 
-    // ── bloom ────────────────────────────────────────────────────────
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.62, 0.62, 0.72);
-    this.bloom.enabled = !!this.enabled.bloom;
-    this.composer.addPass(this.bloom);
+    this.bloom = null;
+    this.cine = null;
+    if (settings.post.aa !== 'none') {
+      // Compatibility mode only renders the realm and converts its HDR
+      // buffer to the display. Other tiers keep the full cinematic chain.
+      this.bloom = new HalfBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.62, 0.62, 0.72);
+      this.composer.addPass(this.bloom);
 
-    // ── the grade ────────────────────────────────────────────────────
-    this.cine = new ShaderPass(CinematicShader);
-    this.cine.material.uniforms.tDirt.value = this.materials.T.dirtLens;
-    this.cine.material.uniforms.uResolution.value.set(size.x * pr, size.y * pr);
-    this.composer.addPass(this.cine);
+      this.cine = new ShaderPass(CinematicShader);
+      this.cine.material.uniforms.tDirt.value = this.materials.T.dirtLens;
+      this.cine.material.uniforms.uResolution.value.set(size.x * pr, size.y * pr);
+      this.composer.addPass(this.cine);
+    }
 
     // ── output (tonemap + colour space) ──────────────────────────────
     this.output = new OutputPass();
     this.composer.addPass(this.output);
 
     // ── AA ───────────────────────────────────────────────────────────
-    if (settings.post.aa === 'smaa') {
+    if (settings.post.aa === 'none') {
+      this.aa = null;
+    } else if (settings.post.aa === 'smaa') {
       this.aa = new SMAAPass(size.x * pr, size.y * pr);
     } else {
       this.aa = new ShaderPass(FXAAShader);
       this.aa.material.uniforms.resolution.value.set(1 / (size.x * pr), 1 / (size.y * pr));
     }
-    this.composer.addPass(this.aa);
+    if (this.aa) this.composer.addPass(this.aa);
+
+    // Sharpen last, on display-referred colour.
+    this.sharpen = null;
+    if (settings.post.aa !== 'none') {
+      this.sharpen = new ShaderPass(SharpenShader);
+      this.sharpen.material.uniforms.uTexel.value.set(1 / (size.x * pr), 1 / (size.y * pr));
+      this.composer.addPass(this.sharpen);
+    }
 
     this.applyToggles();
   }
 
   applyToggles() {
+    if (!this.cine) return;
     const e = this.enabled;
     this.bloom.enabled = !!e.bloom;
     const u = this.cine.material.uniforms;
-    u.uGodRays.value = e.godrays ? 0.10 : 0;
+    u.uGodRays.value = e.godrays ? 0.075 : 0;
     u.uGrain.value = e.grain ? 0.16 : 0;
     u.uChroma.value = e.ca ? 0.12 : 0;
     u.uMotionAmount.value = e.mblur ? 0.30 : 0;
@@ -120,11 +174,12 @@ export class PostFX {
     this.composer.setPixelRatio(pr);
     this.composer.setSize(w, h);
     this.realm.setSize(w * pr, h * pr);
-    this.cine.material.uniforms.uResolution.value.set(w * pr, h * pr);
-    if (this.aa.material?.uniforms?.resolution) {
+    this.cine?.material.uniforms.uResolution.value.set(w * pr, h * pr);
+    this.sharpen?.material.uniforms.uTexel.value.set(1 / (w * pr), 1 / (h * pr));
+    if (this.aa?.material?.uniforms?.resolution) {
       this.aa.material.uniforms.resolution.value.set(1 / (w * pr), 1 / (h * pr));
     } else {
-      this.aa.setSize?.(w * pr, h * pr);
+      this.aa?.setSize?.(w * pr, h * pr);
     }
   }
 
@@ -140,6 +195,7 @@ export class PostFX {
    *              focusTarget, mood, dt }
    */
   update(dt, ctx) {
+    if (!this.cine) return;
     const u = this.cine.material.uniforms;
     u.uTime.value = G.uTime.value;
 
@@ -153,6 +209,7 @@ export class PostFX {
         Math.max(0, -uv.y), Math.max(0, uv.y - 1),
       );
       const target = inFront ? (1 - smoothstep(0, 0.55, off)) * (ctx.mood?.godRays ?? 1) : 0;
+      u.uSunRadius.value = this.camera.projectionMatrix.elements[5] * 0.00465 * 0.5;
       u.uSunVisible.value = damp(u.uSunVisible.value, target, 0.0001, dt);
     } else {
       u.uSunVisible.value = damp(u.uSunVisible.value, 0, 0.0001, dt);
@@ -173,8 +230,13 @@ export class PostFX {
     const m = ctx.mood;
     if (m) {
       u.uExposure.value = damp(u.uExposure.value, m.exposure ?? 1, 0.0005, dt);
-      u.uContrast.value = damp(u.uContrast.value, m.contrast ?? 1.06, 0.0005, dt);
-      u.uSaturation.value = damp(u.uSaturation.value, m.saturation ?? 1.08, 0.0005, dt);
+      // A photograph is flatter and less saturated than a graded render;
+      // punchy contrast and colour are what make a landscape read as a
+      // painted miniature. The moods keep their direction, at half strength.
+      const contrast = 1 + ((m.contrast ?? 1.06) - 1) * 0.5;
+      const saturation = Math.min(1.0, 1 + ((m.saturation ?? 1.08) - 1) * 0.5) * 0.95;
+      u.uContrast.value = damp(u.uContrast.value, contrast, 0.0005, dt);
+      u.uSaturation.value = damp(u.uSaturation.value, saturation, 0.0005, dt);
       u.uVignette.value = damp(u.uVignette.value, m.vignette ?? 0.9, 0.0005, dt);
       if (m.lift) u.uLift.value.lerp(new THREE.Color(m.lift), dt * 1.6);
       if (m.shadowTint) u.uShadowTint.value.lerp(new THREE.Color(m.shadowTint), dt * 1.6);
@@ -187,7 +249,10 @@ export class PostFX {
     }
   }
 
-  render(dt) { this.composer.render(dt); }
+  render(dt) {
+    if (this.cine) this.cine.material.uniforms.tSceneDepth.value = this.realm.sceneRT.depthTexture;
+    this.composer.render(dt);
+  }
 
   dispose() {
     if (!this.composer) return;

@@ -17,7 +17,7 @@ import { makeRng, noise } from '../utils/Noise.js';
 import { scatterPoints, TAU, clamp, smoothstep } from '../utils/MathX.js';
 import { G } from '../materials/GlobalUniforms.js';
 import { injectWind } from '../materials/MaterialLibrary.js';
-import { height, canPlant, isOnWater, lavaProximity, WORLD, normalAt } from './Heightfield.js';
+import { height, canPlant, isOnWater, lavaProximity, WORLD, VILLAGE_LANES, normalAt } from './Heightfield.js';
 
 /* ── geometry factories ───────────────────────────────────────────────── */
 
@@ -49,8 +49,7 @@ function tint(geo, color, variance = 0.12, rng = Math.random) {
   return geo;
 }
 
-/** A coarse crown carries the silhouette through both LODs. Separate sprays
- * project from the crown at close range and give individual boughs depth. */
+/** The same main boughs shape both levels of detail. Near trees add smaller sprays. */
 function canopyCards(h, width, species, detail, rng) {
   const parts = [];
   const addCard = (w, len, x, y, z, pitch, yaw, segments = 1) => {
@@ -63,28 +62,42 @@ function canopyCards(h, width, species, detail, rng) {
     g.translate(x, y, z);
     parts.push(g);
   };
-  if (species === 0 && detail) {
+  if (species === 0) {
+    // Bluefall-style whorls. Individual sprays overlap within a bough
+    // and leave irregular gaps between tiers.
     const phase = rng() * TAU;
-    const count = 44;
-    for (let i = 0; i < count; i++) {
-      const t = (i + 0.35) / count;
-      const reach = width * (0.56 - 0.48 * t) * (0.66 + rng() * 0.52);
-      const breadth = reach * (0.48 + rng() * 0.18);
-      const azimuth = phase + i * 2.39996;
-      const rootY = h * (0.21 + 0.75 * t) + (rng() - 0.5) * h * 0.047;
-      const tipY = reach * (-0.32 + t * 0.52 + (rng() - 0.5) * 0.19);
-      const branch = new THREE.PlaneGeometry(1, 1, 2, 3);
+    const frond = (reach, breadth, rootY, tipY, azimuth, twist, start = 0) => {
+      const branch = new THREE.PlaneGeometry(1, 1, detail ? 2 : 1, 2);
       const vertices = branch.attributes.position, uv = branch.attributes.uv;
       for (let v = 0; v < vertices.count; v++) {
         const u = uv.getY(v), side = vertices.getX(v) * 2;
-        const widthAt = (0.28 + 0.72 * Math.sin(Math.PI * u)) * breadth;
-        const y = rootY + tipY * u - Math.sin(Math.PI * u) * reach * 0.12
-          - Math.abs(side) * widthAt * 0.22;
-        vertices.setXYZ(v, reach * u, y, side * widthAt * 0.5);
-        uv.setX(v, 0.5 + uv.getX(v) * 0.5);
+        const spread = (0.24 + 0.76 * Math.sin(Math.PI * u)) * breadth;
+        const y = rootY + tipY * u - Math.sin(Math.PI * u) * reach * 0.13
+          - Math.abs(side) * spread * 0.23 + side * spread * twist;
+        vertices.setXYZ(v, start + reach * u, y, side * spread * 0.5);
+        uv.setX(v, 0.505 + uv.getX(v) * 0.490);
       }
       branch.rotateY(azimuth);
       parts.push(branch);
+    };
+    const tiers = 9;
+    for (let ring = 0; ring < tiers; ring++) {
+      const t = (ring + 0.27) / tiers;
+      const count = ring < 5 ? 5 : 4;
+      for (let i = 0; i < count; i++) {
+        const reach = width * (0.62 - t * 0.56) * (0.62 + rng() * 0.61);
+        const breadth = reach * (0.49 + rng() * 0.23);
+        const azimuth = phase + ring * 2.39996 + i * TAU / count + (rng() - 0.5) * 0.47;
+        const root = h * (0.20 + 0.76 * t) + (rng() - 0.5) * h * 0.075;
+        const tip = reach * (-0.27 + t * 0.64 + (rng() - 0.5) * 0.35);
+        const twist = (rng() - 0.5) * 0.74;
+        if (detail || i !== count - 1) frond(reach, breadth, root, tip, azimuth, twist);
+        if (ring < 5 && i % 2 === 0) {
+          const offshootTwist = (rng() - 0.5) * 1.16;
+          if (detail) frond(reach * 0.69, breadth * 0.70, root + tip * 0.26,
+            tip * 0.65 + reach * 0.075, azimuth + (i === 2 ? -0.31 : 0.29), offshootTwist, reach * 0.24);
+        }
+      }
     }
     addCard(width * 0.17, h * 0.31, 0, h * 0.74, 0, 0, phase);
     addCard(width * 0.17, h * 0.31, 0, h * 0.74, 0, 0, phase + Math.PI / 2);
@@ -126,6 +139,7 @@ function buildConifer(rng, detail = 1) {
   for (let i = 0; i < p.count; i++) if (p.getY(i) < 0.01) p.setY(i, -3.5);
   // Lean the whole tree slightly — perfectly vertical forests look CG.
   const lean = (rng() - 0.5) * 0.16;
+  const crownRng = makeRng(Math.floor(rng() * 0x100000000));
   trunkParts.push(trunk);
 
   if (detail) {
@@ -143,32 +157,63 @@ function buildConifer(rng, detail = 1) {
   }
 
   const trunkGeo = flex(BGU.mergeGeometries(trunkParts), 0, h, 2.2);
-  const leafGeo = canopyCards(h * 1.07, h * 0.67, 0, detail, rng);
+  const leafGeo = canopyCards(h * 1.07, h * 0.67, 0, detail, crownRng);
   trunkGeo.rotateZ(lean);
   leafGeo.rotateZ(lean);
   trunkParts.forEach(g => g.dispose());
   return { trunkGeo, leafGeo, height: h };
 }
 
-/** Charred snag — no canopy, for the scorched ground near the lava. */
+/**
+ * Charred snag — no canopy, for the scorched ground near the lava.
+ * A fire-killed tree keeps a flared, split base, loses its crown to a jagged
+ * break, and holds a few short stubs that still angle upward the way the
+ * living limbs grew. Straight perpendicular sticks read as fence posts.
+ */
 function buildSnag(rng) {
-  const h = 9 + rng() * 12;
+  const h = 7 + rng() * 13;
+  const broken = rng() < 0.55;
   const parts = [];
-  const t = new THREE.CylinderGeometry(0.12, 0.75, h, 6, 2);
-  t.translate(0, h / 2, 0);
-  t.rotateZ((rng() - 0.5) * 0.5);
-  parts.push(t);
-  const n = 2 + Math.floor(rng() * 3);
-  for (let i = 0; i < n; i++) {
-    const bl = 2 + rng() * 5;
-    const b = new THREE.CylinderGeometry(0.05, 0.2, bl, 4, 1);
-    b.translate(0, bl / 2, 0);
-    b.rotateZ(Math.PI * (0.3 + rng() * 0.2) * (rng() > 0.5 ? 1 : -1));
-    b.rotateY(rng() * TAU);
-    b.translate(0, h * (0.4 + rng() * 0.5), 0);
+  // Trunk in three slightly kinked segments so the silhouette is never a dowel.
+  const segs = 3;
+  let x = 0, z = 0, y = 0, r0 = 0.62 + rng() * 0.32;
+  for (let k = 0; k < segs; k++) {
+    const len = h / segs * (0.85 + rng() * 0.3);
+    const r1 = r0 * (k === segs - 1 ? (broken ? 0.55 : 0.12) : 0.72);
+    const c = new THREE.CylinderGeometry(r1, r0, len, 7, 2, false);
+    const kx = (rng() - 0.5) * 0.16, kz = (rng() - 0.5) * 0.16;
+    c.translate(0, len / 2, 0);
+    c.rotateX(kz); c.rotateZ(kx);
+    c.translate(x, y, z);
+    parts.push(c);
+    x += Math.sin(kx) * -len; z += Math.sin(kz) * len; y += len * 0.98;
+    r0 = r1;
+  }
+  // Flared root buttresses.
+  for (let i = 0; i < 4; i++) {
+    const b = new THREE.ConeGeometry(0.5 + rng() * 0.25, 1.6 + rng(), 4, 1);
+    b.translate(0, 0.6, 0);
+    b.rotateZ(0.5);
+    b.rotateY(i * TAU / 4 + rng() * 0.6);
     parts.push(b);
   }
-  const geo = flex(BGU.mergeGeometries(parts), 0, h, 2.0);
+  // Upward-angled stubs, shorter and thinner toward the top.
+  const n = 3 + Math.floor(rng() * 4);
+  for (let i = 0; i < n; i++) {
+    const at = 0.35 + rng() * 0.55;
+    const bl = (1.2 + rng() * 3.6) * (1.15 - at * 0.6);
+    const b = new THREE.CylinderGeometry(0.03, 0.16 + rng() * 0.08, bl, 4, 1);
+    b.translate(0, bl / 2, 0);
+    b.rotateZ((0.45 + rng() * 0.5) * (rng() > 0.5 ? 1 : -1));
+    b.rotateY(rng() * TAU);
+    b.translate(x * at, h * at, z * at);
+    parts.push(b);
+  }
+  // Squash the cross-section a little: burnt trunks split and check.
+  const geo = BGU.mergeGeometries(parts);
+  geo.scale(1, 1, 0.82 + rng() * 0.18);
+  geo.computeVertexNormals();
+  flex(geo, 0, h, 2.0);
   parts.forEach((g) => g.dispose());
   return geo;
 }
@@ -217,8 +262,10 @@ export class Forest {
           .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
             vec3 incoming = normalize(mat3(viewMatrix) * uFoliageSunDir);
             float transmitted = pow(max(0.0, dot(normalize(vViewPosition), -incoming)), 3.0);
+            float daylight = smoothstep(0.0, 0.75, length(uFoliageSunColor));
+            totalEmissiveRadiance += diffuseColor.rgb * daylight * vec3(0.14, 0.18, 0.13);
             totalEmissiveRadiance += diffuseColor.rgb * uFoliageSunColor
-              * vec3(0.67, 0.88, 0.31) * transmitted * 0.23;
+              * vec3(0.67, 0.88, 0.31) * transmitted * 0.25;
           `).replace('#include <normal_fragment_begin>',
           '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\nnormal *= faceDirection;\n#endif');
       };
@@ -237,7 +284,7 @@ export class Forest {
       const seed = 8315 + i * 307;
       lib.push({ hi: build(makeRng(seed), 1), lo: build(makeRng(seed), 0) });
     }
-    const snagGeo = buildSnag(makeRng(777));
+    const snagGeos = Array.from({ length: 4 }, (_, i) => buildSnag(makeRng(777 + i * 131)));
 
     // ── scatter ─────────────────────────────────────────────────────
     const total = settings.treeCount;
@@ -316,8 +363,8 @@ export class Forest {
         const loTrunk = new THREE.InstancedMesh(lo.trunkGeo, trunkMat, pts.length);
         const loLeaf  = new THREE.InstancedMesh(lo.leafGeo, leafMat, pts.length);
         hiTrunk.castShadow = hiLeaf.castShadow = true;
-        loTrunk.castShadow = loLeaf.castShadow = false;
-        hiLeaf.receiveShadow = true;
+        loTrunk.castShadow = loLeaf.castShadow = true;
+        hiLeaf.receiveShadow = loLeaf.receiveShadow = true;
         hiLeaf.customDepthMaterial = loLeaf.customDepthMaterial = canopyDepth;
 
         for (let i = 0; i < pts.length; i++) {
@@ -346,20 +393,30 @@ export class Forest {
       }
 
       if (snagList.length) {
-        const snags = new THREE.InstancedMesh(snagGeo, barkMat, snagList.length);
-        snags.castShadow = true;
-        for (let i = 0; i < snagList.length; i++) {
-          const [x, z] = snagList[i];
-          const s = 0.8 + rng() * 0.8;
-          pos.set(x, height(x, z) - 0.5, z);
-          q.setFromAxisAngle(up, rng() * TAU);
-          scl.set(s, s * (0.8 + rng() * 0.5), s);
-          m.compose(pos, q, scl);
-          snags.setMatrixAt(i, m);
-          center.add(pos); n++;
+        const lean = new THREE.Quaternion();
+        const axis = new THREE.Vector3();
+        for (let v = 0; v < snagGeos.length; v++) {
+          const mine = snagList.filter((_, i) => i % snagGeos.length === v);
+          if (!mine.length) continue;
+          const snags = new THREE.InstancedMesh(snagGeos[v], barkMat, mine.length);
+          snags.castShadow = true;
+          for (let i = 0; i < mine.length; i++) {
+            const [x, z] = mine[i];
+            const s = 0.7 + rng() * 0.75;
+            pos.set(x, height(x, z) - 0.6, z);
+            q.setFromAxisAngle(up, rng() * TAU);
+            // Dead trees lean: roots burn out and the ground creeps.
+            axis.set(rng() - 0.5, 0, rng() - 0.5).normalize();
+            lean.setFromAxisAngle(axis, rng() * rng() * 0.32);
+            q.premultiply(lean);
+            scl.set(s, s * (0.75 + rng() * 0.5), s);
+            m.compose(pos, q, scl);
+            snags.setMatrixAt(i, m);
+            center.add(pos); n++;
+          }
+          hiGroup.add(snags);
+          loGroup.add(snags.clone());
         }
-        hiGroup.add(snags);
-        loGroup.add(snags.clone());
       }
 
       if (n) center.divideScalar(n);
@@ -461,15 +518,15 @@ export class Grass {
     const up = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion();
     const scale = new THREE.Vector3(), pos = new THREE.Vector3();
     const col = new THREE.Color(), matrix = new THREE.Matrix4();
-    const lanes = [0.4, 2.1, 4.0];
+    const lanes = VILLAGE_LANES;
     let count = 0;
     for (let i = 0; i < 550 && count < maxTufts; i++) {
       const zone = zones[i % zones.length];
       const a = rng() * TAU, r = zone.radius * (0.12 + 0.91 * rng());
       const cx = zone.x + Math.cos(a) * r, cz = zone.z + Math.sin(a) * r;
       const dp = Math.hypot(cx - WORLD.village.x, cz - WORLD.village.z);
-      if (zone === WORLD.village && (dp < 15 || lanes.some(lane =>
-        Math.cos(a - lane) > 0 && Math.abs(Math.sin(a - lane) * dp) < 13))) continue;
+      if (zone === WORLD.village && (dp < 10 || lanes.some(lane =>
+        Math.cos(a - lane) > 0 && Math.abs(Math.sin(a - lane) * dp) < 7.5))) continue;
       for (let k = 0; k < 18 && count < maxTufts; k++) {
         const angle = rng() * TAU, dist = Math.sqrt(rng()) * 6;
         const x = cx + Math.cos(angle) * dist, z = cz + Math.sin(angle) * dist;
@@ -482,8 +539,9 @@ export class Grass {
         const key = ix + ',' + iz;
         if (!cells.has(key)) cells.set(key, []);
         const lush = clamp(0.5 + noise.fbm2(x * 0.022, z * 0.022, 2) * 0.65, 0, 1);
-        const size = 0.44 + rng() * 0.62 + lush * 0.24;
-        pos.set(x, h - 0.20, z);
+        const size = (dp < 55 && zone === WORLD.village ? 0.61 : 1.0)
+          * (0.37 + rng() * 0.56 + lush * 0.24);
+        pos.set(x, h - 0.085, z);
         q.setFromAxisAngle(up, rng() * TAU);
         scale.set(size, size * (0.7 + rng() * 0.4), size);
         matrix.compose(pos, q, scale);

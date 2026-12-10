@@ -17,12 +17,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { bus, EV } from '../core/EventBus.js';
-import { WalkController } from './WalkController.js';
+import { WalkController } from './WalkController.js?v=travel';
 import { height, WORLD } from '../world/Heightfield.js';
 import { damp, dampVec3, clamp, lerp, smoothstep, hash11 } from '../utils/MathX.js';
 
 export class CameraRig {
-  constructor(canvas, { aspect }) {
+  constructor(canvas, { aspect, village }) {
     this.camera = new THREE.PerspectiveCamera(46, aspect, 0.6, 12000);
     this.camera.position.set(560, 260, 620);
 
@@ -56,7 +56,7 @@ export class CameraRig {
     };
 
     // ── walk ──────────────────────────────────────────────────────────
-    this.walk = new WalkController(this.camera, canvas);
+    this.walk = new WalkController(this.camera, canvas, village);
 
     // ── shake / handheld ─────────────────────────────────────────────
     this.shake = { amp: 0, freq: 18, decay: 1, t: 0 };
@@ -93,6 +93,7 @@ export class CameraRig {
     });
     canvas.addEventListener('pointermove', (e) => {
       if (this.mode !== 'free' || !F.dragging) return;
+      if (this._glide) return;
       F.yaw -= e.movementX * 0.0026;
       F.pitch = clamp(F.pitch - e.movementY * 0.0026, -1.45, 1.45);
     });
@@ -105,6 +106,14 @@ export class CameraRig {
   setMode(mode) {
     if (this.mode === mode) return;
     this.mode = mode;
+    this._glide = null;
+    this.camera.near = mode === 'walk' ? 0.20 : 1;
+    this.camera.updateProjectionMatrix();
+    if (mode === 'walk') {
+      this.fov = this.fovTarget = 59;
+      this.camera.fov = this.fov;
+      this.camera.updateProjectionMatrix();
+    }
 
     this.orbit.enabled = mode === 'orbit';
     if (mode === 'orbit') {
@@ -124,6 +133,85 @@ export class CameraRig {
     else this.walk.exit();
 
     bus.emit(EV.CAMERA_MODE, { mode });
+  }
+
+  /**
+   * The point of land or sea under a canvas pixel, or null for sky.
+   * Marches the heightfield coarsely, then bisects the crossing.
+   */
+  pick(clientX, clientY, canvas) {
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, this.camera);
+    const o = ray.ray.origin, d = ray.ray.direction;
+    const p = new THREE.Vector3();
+    const ground = (q) => Math.max(height(q.x, q.z), 2.5);
+    let prev = 0, step = 3;
+    for (let s = 3; s < 9000; s += step) {
+      p.copy(o).addScaledVector(d, s);
+      if (p.y <= ground(p)) {
+        let lo = prev, hi = s;
+        for (let i = 0; i < 10; i++) {
+          const mid = (lo + hi) / 2;
+          p.copy(o).addScaledVector(d, mid);
+          if (p.y > ground(p)) lo = mid; else hi = mid;
+        }
+        p.copy(o).addScaledVector(d, hi);
+        p.y = ground(p);
+        return { point: p.clone(), dir: d.clone() };
+      }
+      prev = s;
+      step = Math.min(24, 3 + s * 0.01);
+    }
+    return null;
+  }
+
+  /** Fly the camera smoothly to look at a picked point (orbit / free). */
+  travelTo(point, dir) {
+    const dist = THREE.MathUtils.clamp(this.camera.position.distanceTo(point) * 0.4, 70, 320);
+    const to = point.clone().addScaledVector(dir, -dist);
+    to.y = Math.max(to.y, height(to.x, to.z) + 18, point.y + dist * 0.28);
+    this._glide = {
+      t: 0, dur: 1.6,
+      fromPos: this.camera.position.clone(), toPos: to,
+      fromTarget: (this.mode === 'orbit' ? this.orbit.target : this.focus).clone(),
+      toTarget: point.clone(),
+    };
+  }
+
+  _updateGlide(dt) {
+    const g = this._glide;
+    if (!g) return;
+    g.t = Math.min(1, g.t + dt / g.dur);
+    const e = g.t * g.t * (3 - 2 * g.t);
+    // Arc over whatever lies between, so the move never clips a ridge.
+    const lift = Math.sin(Math.PI * g.t) * Math.min(160, g.fromPos.distanceTo(g.toPos) * 0.22);
+    this.camera.position.lerpVectors(g.fromPos, g.toPos, e);
+    this.camera.position.y += lift;
+    const target = new THREE.Vector3().lerpVectors(g.fromTarget, g.toTarget, e);
+    if (this.mode === 'orbit') this.orbit.target.copy(target);
+    else {
+      this.focus.copy(target);
+      this.camera.lookAt(target);
+    }
+    if (g.t >= 1) {
+      this._glide = null;
+      if (this.mode === 'free') {
+        const d = new THREE.Vector3().subVectors(g.toTarget, this.camera.position).normalize();
+        this.free.yaw = Math.atan2(-d.x, -d.z);
+        this.free.pitch = Math.asin(clamp(d.y, -1, 1));
+        this.free.vel.set(0, 0, 0);
+      }
+    }
+  }
+
+  _keepAboveGround(margin) {
+    const floor = height(this.camera.position.x, this.camera.position.z) + margin;
+    if (this.camera.position.y < floor) this.camera.position.y = floor;
   }
 
   addShake(amplitude = 1, duration = 0.6, frequency = 18) {
@@ -147,12 +235,15 @@ export class CameraRig {
     this._shakeOffset.set(0, 0, 0);
     switch (this.mode) {
       case 'orbit':
+        this._updateGlide(dt);
         this.orbit.update();
+        this._keepAboveGround(4);
         this.focus.copy(this.orbit.target);
         break;
 
       case 'free':
-        this._updateFree(dt);
+        if (this._glide) this._updateGlide(dt);
+        else this._updateFree(dt);
         break;
 
       case 'walk':
@@ -172,7 +263,7 @@ export class CameraRig {
         break;
     }
 
-    this._applyShake(dt);
+    if (this.mode !== 'walk') this._applyShake(dt);
 
     // Lens.
     this.fov = damp(this.fov, this.fovTarget, 0.002, dt);

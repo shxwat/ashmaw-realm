@@ -58,9 +58,9 @@ const PROFILE = [
   [14.0, 1.70, 1.80, 1.85],
   [17.0, 2.40, 2.25, 2.60],
   [19.5, 3.90, 3.10, 3.90],
-  [22.0, 4.90, 3.60, 4.95],
-  [24.5, 4.80, 3.50, 4.75],
-  [27.0, 4.00, 3.10, 3.65],
+  [22.0, 4.55, 3.72, 4.30],
+  [24.5, 4.35, 3.44, 3.95],
+  [27.0, 3.70, 3.03, 3.30],
   [29.5, 3.00, 2.65, 2.95],
   [31.5, 3.25, 2.80, 2.95],
   [33.5, 2.75, 2.40, 2.40],
@@ -108,8 +108,9 @@ const C_DORSAL = [0.020, 0.019, 0.023];
 const C_FLANK  = [0.036, 0.033, 0.036];
 const C_BELLY  = [0.105, 0.052, 0.034];
 const C_HORN0  = [0.045, 0.036, 0.032];
-const C_HORN1  = [0.330, 0.275, 0.215];
-const C_TOOTH  = [0.520, 0.470, 0.380];
+const C_HORN1  = [0.210, 0.151, 0.100];
+const C_TOOTH0 = [0.125, 0.084, 0.045];
+const C_TOOTH1 = [0.385, 0.315, 0.215];
 const C_CLAW   = [0.022, 0.020, 0.020];
 const C_MOUTH  = [0.045, 0.011, 0.011];
 
@@ -198,7 +199,8 @@ function horn(curve, radius, { segs = 14, radial = 7, c0 = C_HORN0, c1 = C_HORN1
     t.copy(q).normalize();
     n.crossVectors(ref, t).normalize();
     b.crossVectors(t, n).normalize();
-    const r = radius(u);
+    const grooves = segs >= 12 ? (1 - u) * (0.045 * Math.sin(s * 2.6) + 0.026 * Math.sin(s * 1.2)) : 0;
+    const r = radius(u) * (1 + grooves);
     const k = Math.pow(u, 1.4);
     for (let j = 0; j < radial; j++) {
       const a = (j / radial) * TAU;
@@ -207,7 +209,8 @@ function horn(curve, radius, { segs = 14, radial = 7, c0 = C_HORN0, c1 = C_HORN1
         p.y + (n.y * Math.cos(a) + b.y * Math.sin(a)) * r,
         p.z + (n.z * Math.cos(a) + b.z * Math.sin(a)) * r,
       );
-      col.push(lerp(c0[0], c1[0], k), lerp(c0[1], c1[1], k), lerp(c0[2], c1[2], k));
+      const stain = 1 + grooves * 2 + (hash(j * 4.6) - 0.5) * 0.13 * (1 - u);
+      col.push(lerp(c0[0], c1[0], k) * stain, lerp(c0[1], c1[1], k) * stain, lerp(c0[2], c1[2], k) * stain);
     }
   }
   for (let s = 0; s < segs; s++) {
@@ -357,7 +360,8 @@ function buildSkull() {
       const z = 3.5 - i * 0.37;
       const w = keyed(SKULL_KEYS, z, 1);
       const len = (i === 1 ? 0.95 : i === 3 ? 0.72 : 0.36 + 0.2 * hash(i * 3.1)) * (1 - i * 0.03);
-      parts.push(spike(V(s * w * 0.9, keyed(SKULL_KEYS, z, 3) + 0.1, z), V(s * 0.08, -1, 0.1), len, 0.11 + len * 0.05, { c0: C_TOOTH, c1: C_TOOTH }));
+      parts.push(spike(V(s * w * 0.9, keyed(SKULL_KEYS, z, 3) + 0.1, z), V(s * 0.08, -1, 0.1), len, 0.11 + len * 0.05,
+        { c0: C_TOOTH0, c1: C_TOOTH1 }));
     }
   }
   // Nasal horn and a short crest down the back of the skull.
@@ -393,7 +397,8 @@ function buildJaw() {
       const z = 3.25 - i * 0.4;
       const w = keyed(JAW_KEYS, z, 1);
       const len = (i === 0 ? 0.7 : i === 2 ? 0.6 : 0.3 + 0.16 * hash(i * 5.7));
-      parts.push(spike(V(s * w * 0.86, JAW_TOP - 0.04, z), V(s * 0.06, 1, 0.08), len, 0.1 + len * 0.05, { c0: C_TOOTH, c1: C_TOOTH }));
+      parts.push(spike(V(s * w * 0.86, JAW_TOP - 0.04, z), V(s * 0.06, 1, 0.08), len, 0.1 + len * 0.05,
+        { c0: C_TOOTH0, c1: C_TOOTH1 }));
     }
     // Chin barbs.
     for (let i = 0; i < 2; i++) {
@@ -609,10 +614,10 @@ function hideMaterial(tex) {
     color: 0xffffff,
     vertexColors: true,
     normalMap: tex.normal,
-    normalScale: new THREE.Vector2(0.9, 0.9),
-    roughness: 0.5,
+    normalScale: new THREE.Vector2(0.64, 0.64),
+    roughness: 0.76,
     metalness: 0.0,
-    envMapIntensity: 0.58,
+    envMapIntensity: 0.44,
   });
   mat.name = 'dragonHide';
   mat.onBeforeCompile = (shader) => {
@@ -639,7 +644,12 @@ function hideMaterial(tex) {
         // Scales: crowns catch light, the gaps between them go dark and matte.
         float dgSkin = vSkin.x * (1.0 - vSkin.y);
         float dgCav = texture2D(uDgCavity, vNormalMapUv).r;
-        diffuseColor.rgb *= mix(1.0, 0.45 + 0.7 * dgCav, dgSkin);
+        vec2 scales = vNormalMapUv;
+        float mottles = sin(scales.x * 9.0 + sin(scales.y * 13.0))
+                      * sin(scales.y * 17.0 - sin(scales.x * 12.0));
+        float patches = 0.5 + 0.5 * sin(scales.x * 4.4 - scales.y * 8.7 + mottles * 1.85);
+        vec3 pigment = mix(vec3(0.69, 0.76, 0.69), vec3(1.20, 1.05, 0.82), patches);
+        diffuseColor.rgb *= mix(vec3(1.0), pigment * (0.59 + 0.60 * dgCav), dgSkin);
         // Belly: broad transverse plates, each shading darker toward its seam.
         float dgCycles = vSkin.z / 1.3;
         float dgFilter = 1.0 - smoothstep(0.12, 0.55, fwidth(dgCycles));
@@ -649,12 +659,13 @@ function hideMaterial(tex) {
         dgPl = mix(0.5, dgPl, dgFilter);
         diffuseColor.rgb *= mix(1.0, (0.3 + 0.7 * dgSeam) * (0.7 + 0.3 * dgPl), vSkin.y);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, min(1.0, roughnessFactor + 0.34 * (1.0 - dgCav)), dgSkin);
-        roughnessFactor = mix(roughnessFactor, 0.62 - 0.2 * dgSeam, vSkin.y);`)
+        roughnessFactor = mix(roughnessFactor, 0.87 - 0.20 * dgCav + 0.08 * patches, dgSkin);
+        roughnessFactor = mix(roughnessFactor, 0.77 - 0.11 * dgSeam, vSkin.y);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         normal = normalize(mix(nonPerturbedNormal, normal, dgSkin));`)
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-        reflectedLight.directSpecular *= 0.6;
+        reflectedLight.directSpecular *= 0.42;
+        reflectedLight.indirectSpecular *= 0.70;
         if (uDgFire > 0.001) {
           // The breath is a travelling light; shade the hide by it directly.
           vec3 dgL = (viewMatrix * vec4(uDgFirePos, 1.0)).xyz + vViewPosition;
@@ -664,14 +675,14 @@ function hideMaterial(tex) {
           reflectedLight.directDiffuse += uDgFireColor * uDgFire * (dgN * 0.85 + 0.15) * dgA * 1.9 * diffuseColor.rgb;
         }`);
   };
-  mat.customProgramCacheKey = () => 'dragonHide_v2';
+  mat.customProgramCacheKey = () => 'dragonHide_v3';
   return mat;
 }
 
 /** Wing membrane: dark leather that lets a little light through when backlit. */
 function membraneMaterial() {
   const mat = new THREE.MeshStandardMaterial({
-    color: 0x1a0d0b,
+    color: 0x322016,
     roughness: 0.86,
     metalness: 0.0,
     side: THREE.DoubleSide,
@@ -739,7 +750,7 @@ function membraneMaterial() {
           // a sun-strength key, so it never out-shines a lit surface.
           vec3 dgSun = normalize((viewMatrix * vec4(uDgSunDir, 0.0)).xyz);
           float dgBack = clamp(dot(-normal, dgSun), 0.0, 1.0);
-          totalEmissiveRadiance += uDgSunColor * vec3(1.0, 0.36, 0.17) * dgBack * dgThin * 0.17;
+          totalEmissiveRadiance += uDgSunColor * vec3(0.19, 0.047, 0.013) * dgBack * dgThin;
           if (uDgFire > 0.001) {
             vec3 dgL = (viewMatrix * vec4(uDgFirePos, 1.0)).xyz + vViewPosition;
             float dgD = length(dgL);
@@ -748,7 +759,7 @@ function membraneMaterial() {
           }
         }`);
   };
-  mat.customProgramCacheKey = () => 'dragonMembrane_v5';
+  mat.customProgramCacheKey = () => 'dragonMembrane_v6';
   return mat;
 }
 
@@ -1168,8 +1179,9 @@ export class Dragon {
     this._poseLegs(pose, S);
 
     // Mouth anchor for the fire breath.
-    this.mouthDir.set(0, -0.12 * pose.mouthOpen, 1).normalize().applyQuaternion(this.head.quaternion);
-    this.mouth.position.set(0, -0.3 - pose.mouthOpen * 0.50, 3.65)
+    const gape = Math.sin(this.jaw.rotation.x);
+    this.mouthDir.set(0, -0.25 * gape, 1).normalize().applyQuaternion(this.head.quaternion);
+    this.mouth.position.set(0, -0.31 - 2.05 * gape, 3.12)
       .multiplyScalar(this.head.scale.x).applyQuaternion(this.head.quaternion).add(this.head.position);
 
     // Throat glow.
@@ -1409,7 +1421,7 @@ export class Dragon {
     const time = G.uTime.value;
     // Air pressure bellies the skin up in a glide; the stroke adds to or
     // reverses it, so it balloons on the downstroke and snaps taut on the up.
-    const billow = (0.9 - flapVel * amp * 1.7) * S;
+    const billow = (1.52 - flapVel * amp * 1.92) * S;
     const armLen1 = J.shoulder.distanceTo(J.elbow);
     const armLen = armLen1 + J.elbow.distanceTo(J.wrist);
 
@@ -1446,7 +1458,7 @@ export class Dragon {
           tmp.lerpVectors(a, b, t);
         }
         const belly = bow * Math.sin(Math.min(1, v * 1.15) * Math.PI * 0.5 + 0.0) * (0.35 + 0.65 * v);
-        const ripple = Math.sin(time * 8.0 + (panel + t) * 5.0 + v * 3.0) * 0.16 * S * v * v * bow;
+        const ripple = Math.sin(time * 5.8 + (panel + t) * 7.0 - v * 5.0) * 0.29 * S * v * v * bow;
         tmp.addScaledVector(upV, billow * belly * (panel === 0 ? 1.5 : 1.0) + ripple);
         const k = (i * V + j) * 3;
         pos[k] = tmp.x; pos[k + 1] = tmp.y; pos[k + 2] = tmp.z;

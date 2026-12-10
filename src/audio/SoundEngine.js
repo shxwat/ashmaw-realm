@@ -15,8 +15,7 @@
  * near ones as an instant crack. That one physical detail does more for scale
  * than any visual trick in the project.
  *
- * The context can only start inside a user gesture, so `start()` is called
- * from the "Enter the Realm" click.
+ * The AudioContext is started from the sound control's click or keypress.
  */
 import { bus, EV } from '../core/EventBus.js';
 import { G } from '../materials/GlobalUniforms.js';
@@ -29,18 +28,30 @@ export class SoundEngine {
     this.getSurge = getSurge ?? (() => 0);
     this.getBurning = getBurning ?? (() => 0);
     this.ctx = null;
-    this.muted = false;
+    this.muted = true;
     this._unsubs = [];
   }
 
   /* ── boot ─────────────────────────────────────────────────────────── */
 
-  start() {
-    if (this.ctx) { this.ctx.resume?.(); return; }
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    const ctx = this.ctx = new AC();
+  prepare() {
+    if (this.ctx) return;
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    if (!Audio) return;
+    try {
+      this.ctx = new Audio();
+      if (this.ctx.state === 'running') this.ctx.suspend().catch(() => {});
+      this._prepareGraph();
+    } catch (error) {
+      for (const unsub of this._unsubs.splice(0)) unsub();
+      this.ctx?.close().catch(() => {});
+      this.ctx = null;
+      console.warn('Audio setup unavailable', error);
+    }
+  }
 
+  _prepareGraph() {
+    const ctx = this.ctx;
     // Master: gentle glue compression, then a limiter so a roar over an
     // eruption over thunder can't clip.
     this.master = ctx.createGain();
@@ -52,7 +63,7 @@ export class SoundEngine {
     lim.threshold.value = -2; lim.knee.value = 0; lim.ratio.value = 20;
     lim.attack.value = 0.002; lim.release.value = 0.1;
     this.master.connect(comp).connect(lim).connect(ctx.destination);
-    this.master.gain.setTargetAtTime(0.9, ctx.currentTime, 1.5);
+    this.master.gain.setTargetAtTime(this.muted ? 0 : 0.9, ctx.currentTime, 1.5);
 
     // A shared reverb tail: decaying noise impulse. Big valley, long tail.
     this.verb = ctx.createConvolver();
@@ -66,6 +77,11 @@ export class SoundEngine {
 
     this._buildBeds();
     this._wire();
+  }
+
+  start() {
+    this.prepare();
+    this.ctx?.resume().catch(error => console.warn('Audio playback unavailable', error));
   }
 
   setMuted(m) {
@@ -264,12 +280,14 @@ export class SoundEngine {
     this._thump(t + 0.05, 42, 0.5 * near, 1.2);
   }
 
-  thunder(pos, { volcanic = false } = {}) {
+  thunder(pos, { volcanic = false, from } = {}) {
     const ctx = this.ctx;
     const { dist, pan } = this._place(pos);
     const delay = Math.min(6, dist / SPEED_OF_SOUND);
     const t = ctx.currentTime + delay;
     const near = Math.max(0.12, Math.min(1, 500 / Math.max(dist, 50)));
+    const upper = from ? this._place(from) : { dist, pan };
+    const spread = Math.min(1.55, Math.abs(upper.dist - dist) / SPEED_OF_SOUND);
 
     // Crack: bright, short, only audible when close.
     if (near > 0.3) {
@@ -283,21 +301,19 @@ export class SoundEngine {
       this._out(cg, { wet: 0.5, pan });
       c.start(t, c._offset); c.stop(t + 0.4);
     }
-    if (volcanic) return;
-
     // Roll: brown noise, lowpassed harder with distance, rumbling for seconds.
     const r = this._src(this.brown, { rate: 0.7 });
     const lp = this._filter('lowpass', 180 + 900 * near, 0.8);
     const rg = ctx.createGain();
-    const dur = 3 + Math.random() * 2.5;
+    const dur = (volcanic ? 1.55 : 3) + Math.random() * (volcanic ? 0.85 : 1.7) + spread;
+    const gain = volcanic ? 0.27 : 1;
     rg.gain.setValueAtTime(0.0001, t);
-    rg.gain.exponentialRampToValueAtTime(1.1 * near + 0.15, t + 0.12 + (1 - near) * 0.4);
-    // Rolling: a couple of re-swells as echoes come back off the mountains.
-    rg.gain.exponentialRampToValueAtTime(0.35 * near + 0.05, t + dur * 0.35);
-    rg.gain.exponentialRampToValueAtTime(0.6 * near + 0.08, t + dur * 0.5);
+    rg.gain.exponentialRampToValueAtTime((1.1 * near + 0.15) * gain, t + 0.12 + (1 - near) * 0.40);
+    rg.gain.exponentialRampToValueAtTime((0.35 * near + 0.05) * gain, t + dur * 0.35);
+    rg.gain.exponentialRampToValueAtTime((0.60 * near + 0.08) * gain, t + dur * 0.50 + spread * 0.13);
     rg.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     r.connect(lp).connect(rg);
-    this._out(rg, { wet: 0.7, pan: pan * 0.5 });
+    this._out(rg, { wet: 0.7, pan: (upper.pan + pan) * 0.25 });
     r.start(t, r._offset); r.stop(t + dur + 0.1);
   }
 
@@ -364,7 +380,7 @@ export class SoundEngine {
     const on = (ev, fn) => this._unsubs.push(bus.on(ev, (e) => { if (this.ctx && !this.muted) fn(e ?? {}); }));
     on(EV.DRAGON_FIRE, (e) => this.breath(e.duration, e.origin));
     on(EV.ROAR, (e) => this.roar(e.origin));
-    on(EV.STRIKE, (e) => this.thunder(e.to, { volcanic: e.volcanic }));
+    on(EV.STRIKE, (e) => this.thunder(e.to, { volcanic: e.volcanic, from: e.from }));
     on(EV.ERUPTION, (e) => { if (e.stage === 'blast') this.eruption(e.pos); });
     on(EV.IGNITE, (e) => { if (e.impact) this.impact(e.pos); });
   }

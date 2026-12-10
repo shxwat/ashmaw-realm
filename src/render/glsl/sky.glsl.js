@@ -15,7 +15,10 @@ export const SKY_LUT_FRAG = /* glsl */`
 precision highp float;
 in vec2 vUv;
 uniform vec3 uSunDir;
+uniform vec3 uMoonDir;
+uniform vec3 uMoonCol;
 uniform float uNight;
+uniform float uAsh;
 uniform vec3 uNightTint;
 
 const float PI = 3.14159265;
@@ -37,7 +40,7 @@ vec3 atmosphere(vec3 rd, vec3 sun) {
   const int N = 20; const int M = 8;
   float mu = dot(rd, sun);
   float pR = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
-  float g = 0.76;
+  float g = 0.72;
   float pM = 3.0 / (8.0 * PI) * ((1.0 - g * g) * (1.0 + mu * mu))
            / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
   vec3 sumR = vec3(0.0), sumM = vec3(0.0);
@@ -78,10 +81,20 @@ void main() {
   float r = sqrt(max(0.0, 1.0 - y * y));
   vec3 rd = vec3(cos(az) * r, y, sin(az) * r);
   vec3 col = atmosphere(rd, normalize(uSunDir));
+  // Diffuse twilight persists after direct sun disappears below the horizon.
+  float twilight = smoothstep(-0.24, -0.065, uSunDir.y) * (1.0 - smoothstep(-0.06, 0.022, uSunDir.y));
+  float horizon = exp(-y * 3.1);
+  col += twilight * mix(vec3(0.030, 0.061, 0.119), vec3(0.081, 0.115, 0.169), horizon);
+  float diffuse = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  vec3 smoky = vec3(0.92, 0.91, 0.89) * diffuse * (0.62 - 0.16 * exp(-y * 3.8));
+  col = mix(col, smoky, uAsh * 0.85);
   // Single scattering goes black too fast after sunset; multiple scattering and
   // airglow keep a real night sky a deep blue rather than nothing.
   float zen = 1.0 - 0.55 * y;
-  col += uNightTint * (0.35 + 0.65 * uNight) * zen;
+  vec3 airglow = mix(uNightTint, vec3(0.013, 0.023, 0.044), uNight);
+  float moonward = max(dot(rd, uMoonDir), 0.0);
+  col += airglow * zen * (1.0 - uAsh * 0.30);
+  col += uMoonCol * (0.14 + 0.49 * pow(moonward, 5.0) + 0.42 * pow(moonward, 50.0));
   gl_FragColor = vec4(col, 1.0);
 }
 `;

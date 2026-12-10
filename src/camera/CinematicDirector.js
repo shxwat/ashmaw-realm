@@ -88,11 +88,11 @@ export class CinematicDirector {
       },
       {
         name: 'The Falls',
-        dur: 6, fov: 38,
-        from: V(fal.x - 251, fal.top - 47, fal.z + 185),
-        to:   V(fal.x - 163, WORLD.pool.y + 58, fal.z + 115),
-        look: V(fal.x - 40, fal.top - 60, fal.z),
-        lookTo: V(fal.x - 30, WORLD.pool.y + 20, fal.z),
+        dur: 6, fov: 45,
+        from: V(fal.x - 264, fal.top - 45, fal.z + 195),
+        to:   V(fal.x - 196, WORLD.pool.y + 69, fal.z + 126),
+        look: V(fal.lip - 57, fal.top - 77, fal.z + 5),
+        lookTo: V(fal.lip - 57, WORLD.pool.y + 82, fal.z + 7),
         ease: 'power1.inOut',
       },
       {
@@ -137,17 +137,27 @@ export class CinematicDirector {
       },
       {
         name: 'Ashmaw Wakes',
-        dur: 13, fov: 42,
-        // Wide on the volcano; it erupts. Camera holds and shakes.
-        from: V(vol.x + 700, 300, vol.z + 820),
-        to:   V(vol.x + 620, 250, vol.z + 700),
-        look: V(vol.x, vol.height * 0.7, vol.z),
-        lookTo: V(vol.x, vol.height * 0.8, vol.z),
-        ease: 'none',
+        dur: 16, fov: 58,
+        eruption: true,
+        // Pull back and tilt upward as the column spreads into an umbrella.
+        from: V(vol.x + 705, 390, vol.z + 866),
+        to:   V(vol.x + 1530, 800, vol.z + 2050),
+        look: V(vol.x + 25, 452, vol.z + 42),
+        lookTo: V(vol.x + 285, 965, vol.z + 220),
+        ease: 'power2.out',
         beats: [
           { at: 2.0, run: () => w.eruption.trigger() },
           { at: 6.0, run: () => w.dragon.animator.takeoff() },
         ],
+      },
+      {
+        name: 'The Basalt Coast',
+        dur: 9, fov: 50,
+        from: V(-1210, 313, 1330),
+        to: V(-1020, 230, 1170),
+        look: V(-305, 122, 325),
+        lookTo: V(-320, 108, 382),
+        ease: 'power1.inOut',
       },
       {
         name: 'Sovereign Sky',
@@ -198,6 +208,11 @@ export class CinematicDirector {
   }
 
   get inSequence() { return !!this._main; }
+
+  showEruption() {
+    const index = this.shots.findIndex(shot => shot.eruption);
+    if (index >= 0 && index !== this.index) this.start(index);
+  }
 
   _enter(shot) {
     this.shot = shot;

@@ -6,13 +6,17 @@
 <title>ASHMAW — Realm of the Emberwyrm</title>
 <meta name="description" content="A real-time volcanic island and its dragon, raymarched in the browser. No models, no textures." />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E" />
-<link rel="stylesheet" href="./styles/ui.css" />
+<link rel="stylesheet" href="./styles/ui.css?v=natural-light" />
 <script type="importmap">
 {
   "imports": {
     "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
     "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/",
-    "gsap": "https://cdn.jsdelivr.net/npm/gsap@3.12.5/+esm"
+    "gsap": "https://cdn.jsdelivr.net/npm/gsap@3.12.5/+esm",
+    "./src/world/Heightfield.js": "./src/world/Heightfield.js?v=smooth-real",
+    "./src/render/HeightBake.js": "./src/render/HeightBake.js?v=smooth-real",
+    "./src/materials/GlobalUniforms.js": "./src/materials/GlobalUniforms.js?v=atmosphere",
+    "./src/render/glsl/common.glsl.js": "./src/render/glsl/common.glsl.js?v=smooth-real"
   }
 }
 </script>
@@ -23,7 +27,9 @@
 
 <!-- ═══════════════ LOADING / TITLE CARD ═══════════════ -->
 <div id="boot" class="boot">
-  <div class="boot__vignette"></div>
+  <div class="boot__curtain boot__curtain--upper" aria-hidden="true"></div>
+  <div class="boot__curtain boot__curtain--lower" aria-hidden="true"></div>
+  <div class="boot__seam" aria-hidden="true"></div>
   <div class="boot__inner">
     <div class="crest" aria-hidden="true">
       <svg viewBox="0 0 100 100" width="86" height="86">
@@ -39,9 +45,8 @@
     <h1 class="boot__title">ASHMAW</h1>
     <p class="boot__sub">Realm of the Emberwyrm</p>
     <div class="boot__bar"><i id="bootFill"></i></div>
-    <p class="boot__status" id="bootStatus">Kindling the forge…</p>
-    <button class="boot__enter" id="bootEnter" hidden>Enter the Realm</button>
-    <p class="boot__hint">Headphones optional · Fullscreen recommended</p>
+    <p class="boot__status" id="bootStatus" role="status">Loading the realm</p>
+    <button class="boot__retry" id="bootRetry" hidden>Reload</button>
   </div>
 </div>
 
@@ -70,22 +75,30 @@
         <button class="chip" data-cam="orbit">Orbit</button>
         <button class="chip" data-cam="follow">Follow Dragon</button>
         <button class="chip" data-cam="free">Free Flight</button>
+        <button class="chip" data-cam="walk">Walk Emberhold</button>
       </div>
     </div>
 
     <div class="panel">
-      <h2 class="panel__h">Light</h2>
-      <div class="chips" id="wxChips">
+      <h2 class="panel__h">Environment</h2>
+      <div class="chips" id="wxChips" role="group" aria-label="Daylight presets">
+        <button class="chip" data-wx="daylight">Midday</button>
         <button class="chip is-on" data-wx="golden">Golden Hour</button>
         <button class="chip" data-wx="dusk">Dusk</button>
         <button class="chip" data-wx="blue">Blue Hour</button>
         <button class="chip" data-wx="night">Night</button>
-        <button class="chip" data-wx="ashfall">Ashfall</button>
       </div>
       <label class="slider">
-        <span>Time of day <b id="todReadout">20:07</b></span>
-        <input id="tod" type="range" min="0" max="1" step="0.001" value="0.52" />
+        <span>Time of day <b id="todReadout">17:10</b></span>
+        <input id="tod" type="range" aria-label="Time of day" min="0" max="1" step="any" value="0.7152778" />
       </label>
+      <div class="air-control">
+        <span id="airLabel">Atmosphere</span>
+        <div class="chips" id="airChips" role="group" aria-labelledby="airLabel">
+          <button class="chip is-on" data-air="clear" aria-pressed="true">Clear</button>
+          <button class="chip" data-air="ashfall" aria-pressed="false">Ashfall</button>
+        </div>
+      </div>
     </div>
 
     <div class="panel">
@@ -97,7 +110,7 @@
         <button class="chip chip--act" data-act="roar">Roar</button>
         <button class="chip chip--act" data-act="lightning">Call Lightning</button>
         <button class="chip chip--act chip--danger" data-act="erupt">Erupt Volcano</button>
-        <button class="chip is-on" data-act="mute">Sound On</button>
+        <button class="chip" data-act="mute" aria-pressed="false">Sound Off</button>
       </div>
       <p class="panel__note" id="dragonState">State — circling</p>
     </div>
@@ -119,17 +132,24 @@
 
   <footer class="hud__bottom">
     <div class="keys" id="keys">
-      <kbd>1–4</kbd> camera <kbd>C</kbd> cinematic <kbd>F</kbd> fire <kbd>L</kbd> land <kbd>T</kbd> take&nbsp;off
+      <kbd>1–5</kbd> camera <kbd>C</kbd> cinematic <kbd>F</kbd> fire <kbd>L</kbd> land <kbd>T</kbd> take&nbsp;off
       <kbd>E</kbd> erupt <kbd>B</kbd> lightning <kbd>M</kbd> sound <kbd>X</kbd> light <kbd>Space</kbd> pause <kbd>H</kbd> ui <kbd>WASD</kbd> move
     </div>
     <button class="ghost" id="pauseBtn">⏸ Pause</button>
   </footer>
 
-  <div class="walkhint" id="walkhint" hidden>Click to look around · <kbd>WASD</kbd> walk · <kbd>Shift</kbd> run · <kbd>Esc</kbd> release</div>
+  <div class="walkpad" id="walkpad" hidden aria-label="Walking controls">
+    <button type="button" data-move="KeyW" aria-label="Forward">↑</button>
+    <button type="button" data-move="KeyA" aria-label="Left">←</button>
+    <button type="button" data-move="KeyS" aria-label="Back">↓</button>
+    <button type="button" data-move="KeyD" aria-label="Right">→</button>
+  </div>
+  <div class="walkhint" id="walkhint" hidden>Drag to look · <kbd>WASD</kbd> walk · <kbd>Shift</kbd> run · <kbd>Space</kbd> jump · double-click to step anywhere</div>
+  <div class="walkhint" id="camhint" hidden></div>
 </div>
 
 <noscript><p style="color:#fff;font:16px system-ui;padding:2rem">This experience requires JavaScript and WebGL2.</p></noscript>
 
-<script type="module" src="./src/main.js"></script>
+<script type="module" src="./src/main.js?v=smooth-real"></script>
 </body>
 </html>

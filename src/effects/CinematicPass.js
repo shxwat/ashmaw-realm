@@ -20,10 +20,12 @@ export const CinematicShader = {
   uniforms: {
     tDiffuse:      { value: null },
     tDirt:         { value: null },
+    tSceneDepth:   { value: null },
     uTime:         { value: 0 },
     uResolution:   { value: new THREE.Vector2(1, 1) },
 
     uSunScreen:    { value: new THREE.Vector2(0.5, 0.9) },
+    uSunRadius:    { value: 0.004 },
     uSunVisible:   { value: 0 },
     uGodRays:      { value: 0.16 },
     uGodDecay:     { value: 0.96 },
@@ -61,10 +63,12 @@ export const CinematicShader = {
 
     uniform sampler2D tDiffuse;
     uniform sampler2D tDirt;
+    uniform highp sampler2D tSceneDepth;
     uniform float uTime;
     uniform vec2  uResolution;
 
     uniform vec2  uSunScreen;
+    uniform float uSunRadius;
     uniform float uSunVisible;
     uniform float uGodRays;
     uniform float uGodDecay;
@@ -88,6 +92,11 @@ export const CinematicShader = {
     ${NOISE_GLSL}
 
     float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+    float skyVisibility(vec2 uv) {
+      if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 0.0;
+      return step(0.9999996, texture2D(tSceneDepth, uv).r);
+    }
 
     void main(){
       vec2 uv = vUv;
@@ -121,28 +130,37 @@ export const CinematicShader = {
       col /= wsum;
       }
 
-      // ── god rays ───────────────────────────────────────────────────
-      if (uGodRays > 0.001 && uSunVisible > 0.001) {
+      // Sample the projected solar disc in the depth buffer. A roof or ridge
+      // can block it even when the bright sky beside it is still on screen.
+      float visible = 0.0;
+      if (uSunVisible > 0.001 && (uGodRays > 0.001 || uDirt > 0.001)) {
+        vec2 dx = vec2(uSunRadius / aspect, 0.0), dy = vec2(0.0, uSunRadius);
+        visible = (skyVisibility(uSunScreen) * 0.40
+          + (skyVisibility(uSunScreen - dx) + skyVisibility(uSunScreen + dx)
+           + skyVisibility(uSunScreen - dy) + skyVisibility(uSunScreen + dy)) * 0.15) * uSunVisible;
+      }
+      if (uGodRays > 0.001 && visible > 0.001) {
         vec2 dir = (uSunScreen - uv);
         float dist = length(dir * vec2(aspect, 1.0));
         vec3 acc = vec3(0.0);
         float w = 1.0;
         float wTot = 0.0;
-        vec2 step = dir / 22.0;
-        vec2 p = uv;
-        for (int i = 0; i < 22; i++) {
-          p += step;
-          vec3 s = texture2D(tDiffuse, clamp(p, 0.0, 1.0)).rgb;
-          // Only bright stuff casts shafts; that's the occlusion test.
-          float l = luma(s);
-          float mask = smoothstep(1.15, 2.8, l);   // only genuinely blown pixels shaft
-          acc += s * mask * w;
-          wTot += w;
-          w *= uGodDecay;
+        // The lens scatter is local. Limit its energy even when a sample
+        // lands inside the disc or on a bright emission.
+        if (dist < 0.47) {
+          vec2 p = uv;
+          for (int i = 0; i < 10; i++) {
+            p += dir * 0.10;
+            vec3 s = texture2D(tDiffuse, p).rgb;
+            float l = luma(s);
+            float power = min(max(l - 0.85, 0.0), 0.64);
+            acc += s * (power / max(l, 0.01)) * skyVisibility(p) * w;
+            wTot += w;
+            w *= uGodDecay;
+          }
+          float falloff = (1.0 - smoothstep(0.08, 0.47, dist)) * exp(-dist * dist * 13.0);
+          col += acc * (uGodRays * visible * falloff / wTot);
         }
-        acc /= max(wTot, 1e-3);
-        float falloff = exp(-dist * 1.6);
-        col += acc * uGodRays * uSunVisible * falloff * 1.35;
       }
 
       // ── lens dirt, energised by the frame's brightness ─────────────
@@ -150,8 +168,8 @@ export const CinematicShader = {
         vec3 grime = texture2D(tDirt, uv * vec2(1.0, 1.0)).rgb;
         float bright = smoothstep(0.55, 1.9, luma(col));
         // Extra kick near the sun.
-        float sunProx = 1.0 - smoothstep(0.0, 0.7, length((uv - uSunScreen) * vec2(aspect, 1.0)));
-        col += grime * uDirt * (bright * 0.55 + sunProx * uSunVisible * 0.30);
+        float sunProx = 1.0 - smoothstep(0.02, 0.27, length((uv - uSunScreen) * vec2(aspect, 1.0)));
+        col += grime * uDirt * (bright * 0.31 + sunProx * visible * 0.21);
       }
 
       // ── grade ──────────────────────────────────────────────────────
@@ -182,7 +200,7 @@ export const CinematicShader = {
       float shadowLuma = max(luma(uShadowTint), 0.05);
       vec3 normShadowTint = uShadowTint / shadowLuma;
       vec3 tint = mix(normShadowTint, uHighlightTint, smoothstep(0.0, 0.75, l));
-      col *= mix(vec3(1.0), tint, 0.45);
+      col *= mix(vec3(1.0), tint, 0.24);
 
       col *= uGain;
 

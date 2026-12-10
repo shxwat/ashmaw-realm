@@ -32,7 +32,7 @@ export const WORLD = {
   temple:   { x: -140, z:  540, radius:  80, y: 26 },
   lavaLake: { x:  -70, z:  160, radius:  98, y: 14 },
   pool:     { x:  480, z:  150, radius:  72, y: 18 },
-  falls:    { x:  556, z:  108, top: 196 },
+  falls:    { x:  556, z:  108, top: 196, lip: 654, source: 735 },
   plaza:    { x:  180, z:  330 },
 };
 
@@ -48,8 +48,27 @@ export const RIVER_PATH = [
   [480, 150], [452, 224], [416, 300], [382, 378], [352, 462], [336, 556], [344, 660], [330, 780],
 ];
 
+export const VILLAGE_LANES = [0.4, 2.1, 4.0];
+
 export const LAVA_WIDTH  = 26;
 export const RIVER_WIDTH = 22;
+
+/** The upland stream drops toward the west and widens over the rock lip. */
+export function fallsFeeder(x) {
+  const f = WORLD.falls;
+  const along = x - f.lip;
+  return {
+    z: f.z - 16 * Math.sin(along * 0.021) * smoothstep(0, 36, along),
+    y: f.top + along * 0.36 + along * along * 0.00055,
+    width: lerp(10.6, 6.3, smoothstep(0, f.source - f.lip, along)),
+  };
+}
+
+export function fallsFeederDistance(x, z) {
+  const f = WORLD.falls;
+  const { z: center, width } = fallsFeeder(clamp(x, f.lip, f.source));
+  return Math.max(Math.abs(z - center) - width, f.lip - x, x - f.source);
+}
 
 /* ── polyline helpers ─────────────────────────────────────────────────── */
 
@@ -126,25 +145,33 @@ function volcanoCone(v, x, z) {
   // On the older flanks, erosion follows the edges of overlapping flows.
   // The channels bend and widen as they descend onto the lower apron.
   const bend = (d / v.radius) * (0.3 + 0.86 * Math.sin(ang * 2.0 + 0.7));
-  const chanPhase = ang * 7.0 + chanJitter * 0.85 + bend;
-  const vee = 1.0 - Math.abs(Math.cos(chanPhase));          // 0 at ridge, 1 in channel
-  // Exponent kept just below 1. A sharper cusp (0.55 was tried) has an
-  // effectively infinite derivative at the channel floor, and the terrain mesh
-  // samples at ~9 m — so the cusp lands at a different sub-quad position on
-  // every radial line and the surface breaks into hard visible triangles.
-  // This profile is still V-ish but band-limited enough for the grid to hold.
-  const veeSharp = smoothstep(0.0, 1.0, vee);
+  // Gullies meander a little down the fall line instead of being ruled lines.
+  const wander = noise.simplex2(Math.cos(ang) * 1.3 + d * 0.006, Math.sin(ang) * 1.3 - d * 0.004) * 0.55;
+  const chanPhase = ang * 7.0 + chanJitter * 0.85 + bend + wander;
+  const veeMain = smoothstep(0.0, 1.0, 1.0 - Math.abs(Math.cos(chanPhase)));
+  // Lower down, catchments are larger and tributaries join: a second, denser
+  // set of channels appears on the lower flank and merges into the main ones,
+  // which reads as branching rather than as evenly ruled corrugation.
+  const tribPhase = ang * 13.0 + chanJitter * 1.7 - bend * 1.4 + wander * 1.6 + 1.3;
+  const veeTrib = smoothstep(0.0, 1.0, 1.0 - Math.abs(Math.cos(tribPhase)));
+  const lower = smoothstep(0.62, 0.30, k);
+  const vee = Math.max(veeMain, veeTrib * 0.72 * lower);
+  const veeSharp = vee;
 
-  // Depth envelope: nothing at the rim, maximum at mid-flank, buried at the base.
-  const flank = smoothstep(0.05, 0.42, k) * smoothstep(0.95, 0.62, k);
-  // Long-wavelength variation so not every channel is the same depth.
-  const chanVary = 0.55 + 0.45 * (noise.fbm2(x * 0.0035, z * 0.0035, 3) * 0.5 + 0.5);
+  // Depth envelope: channels head some way *below* the rim (no catchment
+  // above them), peak at mid-flank and are buried by the apron at the base.
+  // Running them up to the rim sawed the crater edge into a crown of teeth.
+  const flank = smoothstep(0.05, 0.40, k) * smoothstep(0.80, 0.56, k);
+  // Each gully has its own depth, and it waxes and wanes along its length.
+  const chanVary = 0.35 + 0.65 * (noise.fbm2(x * 0.0035, z * 0.0035, 3) * 0.5 + 0.5)
+    * (0.6 + 0.4 * (noise.simplex2(chanPhase * 0.31, d * 0.011) * 0.5 + 0.5));
   h -= veeSharp * 27 * flank * chanVary;
 
   // The interfluves (ridges between channels) stand proud — same signal
-  // inverted, weaker, and biased to the upper cone where they are freshest.
-  const ridge = Math.pow(1.0 - vee, 1.8);
-  h += ridge * 9 * smoothstep(0.10, 0.70, k) * chanVary;
+  // inverted, weaker, and gone well before the rim so the summit stays a
+  // smooth shoulder rising to the crater lip.
+  const ridge = Math.pow(1.0 - veeMain, 1.8);
+  h += ridge * 7 * smoothstep(0.10, 0.50, k) * smoothstep(0.80, 0.62, k) * chanVary;
 
   // Fine radial corrugation, one octave up, keeps the flanks from reading as
   // smooth ruled surfaces between the big channels.
@@ -154,13 +181,13 @@ function volcanoCone(v, x, z) {
   // where the radius — and therefore the arc length — is small. At ang*27 the
   // period shrank to ~23 m near the summit against a 9 m grid, which aliased
   // into jagged creases rather than corrugation.
-  const fine = 1.0 - Math.abs(Math.cos(ang * 17.0 + chanJitter * 3.0));
-  h -= fine * 2.5 * smoothstep(0.08, 0.42, k) * smoothstep(0.82, 0.5, k);
+  const fine = 1.0 - Math.abs(Math.cos(ang * 17.0 + chanJitter * 3.0 + wander * 2.0));
+  h -= fine * 2.0 * smoothstep(0.08, 0.42, k) * smoothstep(0.74, 0.5, k);
 
   // Terraced basalt strata: stepped ledges from successive flow units.
   const stepH = 16.0;
   const stepVal = Math.sin(h / stepH * Math.PI * 2.0);
-  const terrace = smoothstep(-0.2, 0.6, stepVal) * 1.2 * smoothstep(0.2, 0.9, k);
+  const terrace = smoothstep(-0.2, 0.6, stepVal) * 1.2 * smoothstep(0.2, 0.6, k) * smoothstep(0.86, 0.7, k);
   const bedrock = noise.fbm2(x * 0.013 + 7.3, z * 0.013, 3);
   h += terrace + bedrock * 15 * flank;
   h += 38 * Math.exp(-((x - v.x + 175) ** 2 / 16500 + (z - v.z - 40) ** 2 / 39000)) * flank;
@@ -245,7 +272,12 @@ function escarpment(x, z) {
 
 /** North-west massif: jagged ridges, keeps the horizon interesting. */
 function massif(x, z) {
-  const t = smoothstep(-260, -820, z) * smoothstep(240, -520, x);
+  // The massif's ridged crest must stop at the volcano's foot. Overlapping
+  // the cone it stacked pinnacle noise onto the summit, and the crater rim
+  // read as a crown of rock teeth instead of a single breached lip.
+  const V = WORLD.volcano;
+  const onCone = smoothstep(V.radius * 0.95, V.radius * 0.45, Math.hypot(x - V.x, z - V.z));
+  const t = smoothstep(-260, -820, z) * smoothstep(240, -520, x) * (1 - onCone);
   if (t <= 0) return 0;
   // A broad bedrock crest slopes into fractured spurs. Putting the entire
   // mountain height into six equally steep ridge octaves made every small
@@ -281,6 +313,32 @@ function carve(path, width, x, z, depth, bank) {
   return shoulder - cut;
 }
 
+// The south coast is cut by two bays. Basalt headlands between them
+// retain steep faces and a rough shelf as the ocean floor drops away.
+function coastHeight(inland, x, z, radial) {
+  const ux = x / radial, uz = z / radial;
+  const coastNoise = noise.simplex2(ux * 3.6 + 12.1, uz * 3.6 - 5.7);
+  const fractures = noise.simplex2(x * 0.013 + 8.2, z * 0.012 - 6.1);
+  const southBay = Math.exp(-((ux - 0.06) ** 2 + (uz - 1.0) ** 2) * 17.0);
+  const eastBay = Math.exp(-((ux - 1.0) ** 2 + (uz - 0.07) ** 2) * 20.0);
+  const headland = smoothstep(0.43, 0.82, noise.simplex2(ux * 2.2 - 3, uz * 2.5 + 7) * 0.5 + 0.5);
+  const coast = 1005 + 91 * coastNoise + 16 * fractures + headland * 48
+    - 128 * southBay - 72 * eastBay;
+  const distance = coast - radial;
+  const cliff = headland * (1 - southBay * 0.94) * (1 - eastBay * 0.86);
+  const shelf = 1.6 + Math.tanh(distance / 67) * 17
+    + (noise.simplex2(x * 0.023, z * 0.021) * 1.9 + fractures * 2.7)
+      * (1 - smoothstep(35, 115, Math.abs(distance)));
+  const rockFace = smoothstep(-11, 36, distance) * (23 + headland * 33);
+  const foreshore = shelf + cliff * rockFace - 37 * smoothstep(15, 154, -distance);
+  return lerp(foreshore, inland, smoothstep(50, 194, distance));
+}
+
+const SEA_STACKS = [
+  [-792, 763, 22, 54], [-814, 783, 15, 49], [-762, 832, 25, 61],
+  [826, 752, 18, 44], [855, 771, 22, 65], [743, -883, 24, 64],
+];
+
 export function height(x, z) {
   // Rolling base with domain warp so the low ground never looks like fbm.
   let h = 22 + noise.warp2(x * 0.00085, z * 0.00085, 0.9) * 46;
@@ -296,17 +354,18 @@ export function height(x, z) {
   // Southern forest basin sits low and wet.
   h -= smoothstep(300, 760, z) * 16;
 
-  // Coastline. The previous raised rim closed the horizon, but it also made
-  // the entire realm read as a square island floating in empty space. Sink the
-  // terrain beneath sea level on an irregular, radial shore instead. The
-  // ocean surface covers the submerged part of the grid, so the land now has
-  // a believable coast with a continuous horizon rather than a hard world edge.
   const radial = Math.hypot(x, z);
-  const shoreNoise = noise.fbm2(x * 0.0021 + 17.3, z * 0.0021 - 9.7, 4) * 58
-    + noise.simplex2(x * 0.006, z * 0.006) * 24;
-  const shore = 1010 + shoreNoise;
-  const coast = smoothstep(shore - 150, shore + 190, radial);
-  h = lerp(h, -18, coast);
+  if (radial > 720) {
+    h = lerp(h, coastHeight(h, x, z, radial), smoothstep(720, 805, radial));
+    for (const [cx, cz, radius, summit] of SEA_STACKS) {
+      const dx = x - cx, dz = z - cz;
+      const r = Math.hypot(dx + dz * 0.31, dz * 1.22);
+      if (r > radius * 2.65) continue;
+      const cleavage = 1 + noise.simplex2(x * 0.044, z * 0.048) * 0.19;
+      const spire = summit * (1 - smoothstep(radius * 0.36, radius * 2.5, r / cleavage));
+      h += spire;
+    }
+  }
 
   // Channels.
   h += carve(LAVA_PATH,  LAVA_WIDTH,  x, z, 20, 7);
@@ -333,6 +392,16 @@ export function height(x, z) {
   h = flattenTo(h, x, z, WORLD.village,  0.52, 1.4);
   h = flattenTo(h, x, z, WORLD.temple,   0.5, 1.5);
   h = flattenTo(h, x, z, WORLD.castle,   0.34, 0.85, WORLD.castle.y);
+
+  const falls = WORLD.falls;
+  if (x > falls.lip - 6 && x < falls.source + 6 && Math.abs(z - falls.z) < 43) {
+    const feed = fallsFeeder(x);
+    const bank = smoothstep(feed.width * 0.83, feed.width + 14, Math.abs(z - feed.z));
+    const end = smoothstep(falls.lip - 6, falls.lip + 1, x)
+              * (1 - smoothstep(falls.source - 6, falls.source + 6, x));
+    const bed = feed.y - 2.1 + bank * 2.8;
+    h = lerp(h, bed, (1 - bank) * end);
+  }
 
   return h;
 }
@@ -367,7 +436,8 @@ export const isOnLava = (x, z) =>
 
 export const isOnWater = (x, z) =>
   distToPath(RIVER_PATH, x, z).dist < RIVER_WIDTH * 1.15 ||
-  Math.hypot(x - WORLD.pool.x, z - WORLD.pool.z) < WORLD.pool.radius;
+  Math.hypot(x - WORLD.pool.x, z - WORLD.pool.z) < WORLD.pool.radius ||
+  (x >= WORLD.falls.lip && x <= WORLD.falls.source && fallsFeederDistance(x, z) <= 0);
 
 export const inVillage = (x, z, pad = 0) =>
   Math.hypot(x - WORLD.village.x, z - WORLD.village.z) < WORLD.village.radius + pad;

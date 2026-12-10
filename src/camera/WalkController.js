@@ -1,21 +1,20 @@
 /**
- * First-person walk mode.
- *
- * Pointer-lock look, WASD move, gravity onto the analytic heightfield, plus a
- * gait: a vertical bob and a lateral sway phased off the stride, damped by
- * speed. It also refuses to walk into lava (the terrain is hot; the game says
- * no) and steps up onto low ledges instead of catching on them.
+ * First-person movement over the heightfield, with drag-to-look, jumping,
+ * solid village footprints and a small gait offset at eye level.
  */
 import * as THREE from 'three';
-import { height, normalAt, isOnLava, isOnWater } from '../world/Heightfield.js';
-import { clamp, lerp, damp, TAU } from '../utils/MathX.js';
+import { height, normalAt, isOnLava, WORLD } from '../world/Heightfield.js';
+import { clamp, damp } from '../utils/MathX.js';
 
 const EYE = 1.72;
+const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft',
+  'ArrowDown', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'Space']);
 
 export class WalkController {
-  constructor(camera, canvas) {
+  constructor(camera, canvas, village) {
     this.camera = camera;
     this.canvas = canvas;
+    this.village = village;
     this.active = false;
 
     this.pos = new THREE.Vector3();
@@ -29,41 +28,88 @@ export class WalkController {
 
     this._hint = document.getElementById('walkhint');
 
-    this._onMove = (e) => {
-      if (!this.active || document.pointerLockElement !== canvas) return;
-      this.yaw -= e.movementX * 0.0022;
-      this.pitch = clamp(this.pitch - e.movementY * 0.0022, -1.35, 1.35);
-    };
-    this._onKeyDown = (e) => {
-      if (!this.active) return;
+    this.pad = document.getElementById('walkpad');
+    this.listeners = new AbortController();
+    const options = { signal: this.listeners.signal };
+    const stopDrag = () => { this.dragPointer = null; };
+    canvas.addEventListener('pointerdown', e => {
+      if (!this.active || !e.isPrimary || e.button !== 0) return;
+      this.dragPointer = e.pointerId;
+      this.dragX = e.clientX;
+      this.dragY = e.clientY;
+      canvas.setPointerCapture(e.pointerId);
+    }, options);
+    canvas.addEventListener('pointermove', e => {
+      if (e.pointerId !== this.dragPointer) return;
+      this.yaw -= (e.clientX - this.dragX) * 0.004;
+      this.pitch = clamp(this.pitch - (e.clientY - this.dragY) * 0.004, -1.35, 1.35);
+      this.dragX = e.clientX;
+      this.dragY = e.clientY;
+    }, options);
+    canvas.addEventListener('lostpointercapture', stopDrag, options);
+    window.addEventListener('keydown', e => {
+      if (!this.active || !MOVE_KEYS.has(e.code) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+      e.preventDefault();
       this.keys.add(e.code);
-      if (e.code === 'Space' && this.grounded) { this.vel.y = 5.4; this.grounded = false; }
-    };
-    this._onKeyUp = (e) => this.keys.delete(e.code);
-    this._onClick = () => { if (this.active) canvas.requestPointerLock?.(); };
-
-    window.addEventListener('mousemove', this._onMove);
-    window.addEventListener('keydown', this._onKeyDown);
-    window.addEventListener('keyup', this._onKeyUp);
-    canvas.addEventListener('click', this._onClick);
+      if (e.code === 'Space' && !e.repeat && this.grounded) {
+        this.vel.y = 4.0;
+        this.grounded = false;
+      }
+    }, options);
+    window.addEventListener('keyup', e => this.keys.delete(e.code), options);
+    window.addEventListener('blur', () => { this.keys.clear(); stopDrag(); }, options);
+    for (const button of this.pad?.querySelectorAll('[data-move]') ?? []) {
+      const key = button.dataset.move;
+      button.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        button.setPointerCapture(e.pointerId);
+        this.keys.add(key);
+      }, options);
+      button.addEventListener('lostpointercapture', () => this.keys.delete(key), options);
+    }
   }
 
-  enter(spot) {
+  enter(spot = WORLD.village) {
     this.active = true;
-    const x = spot.x ?? 0, z = (spot.z ?? 0) + 26;
+    this.keys.clear();
+    this.dragPointer = null;
+    const { x, z } = this.village?.walkSpawn ?? spot;
     this.pos.set(x, height(x, z) + EYE, z);
     this.vel.set(0, 0, 0);
-    const dir = new THREE.Vector3();
-    this.camera.getWorldDirection(dir);
-    this.yaw = Math.atan2(-dir.x, -dir.z);
+    this.grounded = true;
+    this.stride = this.bob = 0;
+    this.yaw = Math.atan2(x - WORLD.village.x, z - WORLD.village.z);
     this.pitch = 0;
+    this.canvas.classList.add('is-walking');
     if (this._hint) this._hint.hidden = false;
+    if (this.pad) this.pad.hidden = false;
+    this.update(0);
   }
 
   exit() {
     this.active = false;
-    document.exitPointerLock?.();
+    this.keys.clear();
+    this.dragPointer = null;
+    this.canvas.classList.remove('is-walking');
     if (this._hint) this._hint.hidden = true;
+    if (this.pad) this.pad.hidden = true;
+  }
+
+  /** Step out at a picked spot, if a person could stand there. */
+  teleport(x, z) {
+    if (!this.canMove(x, z, Infinity)) return false;
+    this.pos.set(x, height(x, z) + EYE, z);
+    this.vel.set(0, 0, 0);
+    this.grounded = true;
+    this.update(0);
+    return true;
+  }
+
+  canMove(x, z, floor) {
+    const ground = height(x, z);
+    return ground > 3.1 && ground <= floor + 0.48 &&
+      !isOnLava(x, z) && !this.village?.blocksWalking(x, z);
   }
 
   update(dt) {
@@ -74,7 +120,7 @@ export class WalkController {
 
     const k = this.keys;
     const run = k.has('ShiftLeft') || k.has('ShiftRight');
-    const speed = run ? 9.5 : 3.6;
+    const speed = run ? 6.4 : 3.2;
     const wish = new THREE.Vector3();
     if (k.has('KeyW') || k.has('ArrowUp')) wish.add(fwd);
     if (k.has('KeyS') || k.has('ArrowDown')) wish.sub(fwd);
@@ -94,16 +140,23 @@ export class WalkController {
 
     const next = this.pos.clone().addScaledVector(this.vel, dt);
 
-    // Refuse lava; nudge back out.
-    if (isOnLava(next.x, next.z)) {
-      const away = new THREE.Vector3(next.x - this.pos.x, 0, next.z - this.pos.z).negate();
-      next.x = this.pos.x + away.x * 0.5;
-      next.z = this.pos.z + away.z * 0.5;
-      this.vel.multiplyScalar(0.2);
+    // Slide along walls rather than stopping both movement axes at corners.
+    const floor = this.pos.y - EYE;
+    if (!this.canMove(next.x, next.z, floor)) {
+      if (this.canMove(next.x, this.pos.z, floor)) {
+        next.z = this.pos.z;
+        this.vel.z = 0;
+      } else if (this.canMove(this.pos.x, next.z, floor)) {
+        next.x = this.pos.x;
+        this.vel.x = 0;
+      } else {
+        next.x = this.pos.x;
+        next.z = this.pos.z;
+        this.vel.x = this.vel.z = 0;
+      }
     }
 
-    const ground = height(next.x, next.z) + EYE
-                 + (isOnWater(next.x, next.z) ? -0.6 : 0);   // wade
+    const ground = height(next.x, next.z) + EYE;
     if (next.y <= ground) {
       next.y = ground;
       this.vel.y = 0;
@@ -116,7 +169,7 @@ export class WalkController {
     // ── gait ─────────────────────────────────────────────────────────
     const sp = Math.hypot(this.vel.x, this.vel.z);
     this.stride += dt * sp * (run ? 1.5 : 1.9);
-    const amp = clamp(sp / speed, 0, 1) * (run ? 0.075 : 0.05);
+    const amp = clamp(sp / speed, 0, 1) * (run ? 0.042 : 0.024);
     this.bob = damp(this.bob, Math.sin(this.stride * 2) * amp, 0.0001, dt);
     const sway = Math.sin(this.stride) * amp * 0.6;
 
@@ -135,9 +188,7 @@ export class WalkController {
   }
 
   dispose() {
-    window.removeEventListener('mousemove', this._onMove);
-    window.removeEventListener('keydown', this._onKeyDown);
-    window.removeEventListener('keyup', this._onKeyUp);
-    this.canvas.removeEventListener('click', this._onClick);
+    this.exit();
+    this.listeners.abort();
   }
 }

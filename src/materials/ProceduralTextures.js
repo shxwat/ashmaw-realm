@@ -504,23 +504,34 @@ function smooth(e0, e1, x) {
   return t * t * (3 - 2 * t);
 }
 
-/** Small scanned-rock upgrade, with the procedural surface as an offline fallback. */
-export async function loadScannedRock(T) {
+/** Load compact local photogrammetry, with procedural fallbacks. */
+export async function loadScannedSurfaces(T) {
   const loader = new THREE.TextureLoader();
   const base = new URL('../../assets/materials/', import.meta.url);
-  const slots = [['map', 'rock-color.webp'], ['normalMap', 'rock-normal.webp'], ['roughnessMap', 'rock-roughness.webp']];
-  const results = await Promise.allSettled(slots.map(async ([slot, file]) => {
-    const texture = await loader.loadAsync(new URL(file, base).href);
-    texture.colorSpace = slot === 'map' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-    texture.anisotropy = 4;
-    texture.name = `scanned-rock-${slot}`;
-    return [slot, texture];
+  const surfaces = [
+    ['rock', 'rock', T.rock, true],
+    ['woodland', 'woodland', T.dirt, false],
+    ['sandstone', 'sandstone', T.stone, false],
+  ];
+  await Promise.all(surfaces.map(async ([key, file, fallback, hasRoughness]) => {
+    const surface = key === 'rock' ? T.rock : { ...fallback };
+    const slots = [['map', 'color'], ['normalMap', 'normal']];
+    if (hasRoughness) slots.push(['roughnessMap', 'roughness']);
+    const textures = await Promise.allSettled(slots.map(async ([slot, suffix]) => {
+      const texture = await loader.loadAsync(new URL(`${file}-${suffix}.webp`, base).href);
+      texture.colorSpace = slot === 'map' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+      texture.anisotropy = key === 'woodland' ? 8 : 4;
+      texture.name = `${key}-${slot}`;
+      return texture;
+    }));
+    for (let i = 0; i < slots.length; i++) {
+      if (textures[i].status !== 'fulfilled') continue;
+      const [slot] = slots[i];
+      if (key === 'rock') surface[slot].dispose();
+      surface[slot] = textures[i].value;
+    }
+    surface.scanned = textures[0].status === 'fulfilled' && textures[1].status === 'fulfilled';
+    T[key] = surface;
   }));
-  for (const result of results) {
-    if (result.status !== 'fulfilled') continue;
-    const [slot, texture] = result.value;
-    T.rock[slot].dispose();
-    T.rock[slot] = texture;
-  }
 }

@@ -29,13 +29,14 @@ uniform float uTime;
 uniform vec3  uCameraPos;
 uniform vec3  uCell;         // half-extents of the wrap volume
 uniform vec2  uWindDir;
-uniform float uWindStrength;
+uniform float uWindTravel;
 uniform float uFall;         // + = sinks, - = rises
 uniform float uTurbulence;
 uniform float uSizeScale;
 uniform float uDrift;        // horizontal advection multiplier
 uniform float uEmberMood;
 uniform float uSpawnJitter;
+uniform float uNearFade;
 
 ${NOISE_GLSL}
 
@@ -47,8 +48,7 @@ void main(){
 
   // Advection.
   float t = uTime;
-  vec3 wind = vec3(uWindDir.x, 0.0, uWindDir.y) * uWindStrength * uDrift;
-  p += wind * t;
+  p += vec3(uWindDir.x, 0.0, uWindDir.y) * (uWindTravel * uDrift / 4.5);
   p.y -= uFall * t;
 
   // Turbulence: two octaves of curl at different scales/rates.
@@ -77,9 +77,11 @@ void main(){
   // Keep large ash sprites out of the lens. Without this near fade, the
   // camera-following particle cell can place an ash card a metre away, which
   // reads as a huge white bokeh blob instead of distant airborne ash.
-  vFade *= smoothstep(110.0, 260.0, -mv.z);
+  vFade *= smoothstep(uNearFade, uNearFade * 2.35, -mv.z);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = aSize * uSizeScale * (330.0 / max(-mv.z, 1.0));
+  float pixels = aSize * uSizeScale * (330.0 / max(-mv.z, 1.0));
+  vFade *= smoothstep(0.23, 1.25, pixels);
+  gl_PointSize = max(1.0, pixels);
 }`;
 
 const frag = /* glsl */`
@@ -156,7 +158,8 @@ void main(){
 }`;
 
 function makeField({
-  count, cell, sprite, mode, color, opacity, size, fall, turbulence, drift, blending, spinRange = Math.PI,
+  count, cell, sprite, mode, color, opacity, size, fall, turbulence, drift, blending,
+  spinRange = Math.PI, nearFade = 110,
 }) {
   const geo = new THREE.BufferGeometry();
   const pos = new Float32Array(count * 3);
@@ -183,7 +186,7 @@ function makeField({
     uniforms: {
       uTime: G.uTime,
       uWindDir: G.uWindDir,
-      uWindStrength: G.uWindStrength,
+      uWindTravel: G.uWindTravel,
       uEmberMood: G.uEmberMood,
       uCameraPos: { value: new THREE.Vector3() },
       uCell: { value: new THREE.Vector3(...cell) },
@@ -196,6 +199,7 @@ function makeField({
       uColor: { value: new THREE.Color(color) },
       uOpacity: { value: opacity },
       uSpawnJitter: { value: 1 },
+      uNearFade: { value: nearFade },
       uSkyTint: G.uFogColor,
     },
     transparent: true,
@@ -216,10 +220,10 @@ export class Atmosphere {
 
     const T = materials.T;
 
-    // Volcanic ash — the signature of the realm. Big cell, slow fall.
+    // Fallout flecks use smaller points than the airborne dust clouds.
     this.fields.ash = makeField({
       count: settings.ashCount, cell: [700, 340, 700], sprite: T.smoke, mode: 0,
-      color: 0x8a8280, opacity: 0.12, size: 10, fall: 5.5, turbulence: 0.7, drift: 5.5,
+      color: 0x8a8781, opacity: 0.12, size: 1.5, fall: 4.2, turbulence: 0.58, drift: 5.5, nearFade: 28,
     });
 
     // Embers rising off the lava, blown downwind.

@@ -183,10 +183,10 @@ export class Props {
       crate:   { geo: crate(rng),       mat: 'woodDark', w: 0.24, cast: true },
       wood:    { geo: firewood(rng),    mat: 'woodDark', w: 0.14, cast: true },
       trough:  { geo: trough(rng),      mat: 'wood',     w: 0.10, cast: true },
-    });
+    }, village);
 
     // ── carts: fewer, bigger, always beside a lane ───────────────────
-    this._placeCarts(rng, materials);
+    this._placeCarts(rng, materials, village);
 
     // ── hanging signs on the plaza-facing houses ─────────────────────
     this._placeSigns(rng, materials, village);
@@ -198,7 +198,7 @@ export class Props {
     this.group.add(this._buildCobbles(materials, rng));
   }
 
-  _place(anchors, rng, kinds) {
+  _place(anchors, rng, kinds, village) {
     const buckets = {};
     for (const k of Object.keys(kinds)) buckets[k] = [];
 
@@ -231,6 +231,8 @@ export class Props {
       inst.castShadow = !!cfg.cast;
       inst.receiveShadow = true;
       inst.name = `Prop_${k}`;
+      cfg.geo.computeBoundingBox();
+      const bounds = cfg.geo.boundingBox.getSize(new THREE.Vector3());
       for (let i = 0; i < list.length; i++) {
         if (cfg.follows) {
           instances[cfg.follows].getMatrixAt(i, m);
@@ -239,6 +241,7 @@ export class Props {
         }
         const a = list[i];
         const sc = 0.9 + rng() * 0.3;
+        village?.addWalkObstacle(a.x, a.z, bounds.x * sc, bounds.z * sc, a.ry);
         // Sit on the slope, not through it.
         const [nx, ny, nz] = normalAt(a.x, a.z, 2);
         nrm.set(nx, ny, nz);
@@ -254,7 +257,7 @@ export class Props {
     }
   }
 
-  _placeCarts(rng, materials) {
+  _placeCarts(rng, materials, village) {
     const V = WORLD.village;
     const spots = [];
     for (let i = 0; i < 7; i++) {
@@ -282,6 +285,7 @@ export class Props {
       p.set(x, height(x, z) - 0.05, z);
       q.setFromAxisAngle(up, ry);
       m.compose(p, q, s);
+      village?.addWalkObstacle(x, z, 2.4, 3.7, ry);
       body.setMatrixAt(i, m);
       wheels.setMatrixAt(i, m);
     }
@@ -387,7 +391,13 @@ export class Props {
     g.name = 'Cobbles';
 
     // Cobbles, not dinner plates: 0.5 m stones read as stepping stones.
-    const stone = new THREE.CylinderGeometry(0.26, 0.21, 0.16, 6);
+    // The flattening lives in the geometry, not the instance matrix: three
+    // transforms instanced normals by the plain instance matrix, so a 0.2 y
+    // scale there tipped every top-face normal sideways and the stones
+    // rendered as black holes in the street.
+    const stone = new THREE.DodecahedronGeometry(0.25, 1);
+    stone.scale(1, 0.32, 1);
+    stone.computeVertexNormals();
     const spots = [];
     // Radial rings around the plaza, thinning out.
     for (let ring = 0; ring < 16; ring++) {
@@ -406,7 +416,10 @@ export class Props {
     }
     if (!spots.length) return g;
 
+    // Worn field stone, not basalt: the dark scanned rock read as holes
+    // punched in the dusty plaza.
     const inst = new THREE.InstancedMesh(stone, materials.get('stone'), spots.length);
+    const shade = new THREE.Color();
     inst.receiveShadow = true;
     inst.castShadow = false;
     const m = new THREE.Matrix4();
@@ -417,11 +430,13 @@ export class Props {
     for (let i = 0; i < spots.length; i++) {
       const [x, z] = spots[i];
       const sc = 0.85 + rng() * 0.5;
-      p.set(x, height(x, z) - 0.015, z);
+      p.set(x, height(x, z) - 0.02, z);
       q.setFromAxisAngle(up, rng() * TAU);
-      s.set(sc, 0.5 + rng() * 0.5, sc * (0.9 + rng() * 0.25));
+      s.set(sc, sc * (0.8 + rng() * 0.4), sc * (0.9 + rng() * 0.2));
       m.compose(p, q, s);
       inst.setMatrixAt(i, m);
+      const v = 0.52 + rng() * 0.30;
+      inst.setColorAt(i, shade.setRGB(v * (0.97 + rng() * 0.08), v * 0.96, v * (0.86 + rng() * 0.08)));
     }
     g.add(inst);
     this.cobbleCount = spots.length;

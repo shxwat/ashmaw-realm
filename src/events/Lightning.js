@@ -22,6 +22,7 @@
 import * as THREE from 'three';
 import { bus, EV } from '../core/EventBus.js';
 import { height, canPlant, WORLD } from '../world/Heightfield.js';
+import { G } from '../materials/GlobalUniforms.js';
 
 const MAX_SEG = 520;
 const POOL = 6;
@@ -31,19 +32,24 @@ const VS = /* glsl */`
   attribute float aSide;
   attribute float aWidth;
   attribute float aBright;
+  attribute float aTravel;
   uniform float uWidthMul;
+  uniform float uPixelHeight;
   varying float vSide;
   varying float vBright;
+  varying float vTravel;
   void main(){
     vSide = aSide;
     vBright = aBright;
+    vTravel = aTravel;
     vec4 a = modelViewMatrix * vec4(position, 1.0);
     vec4 b = modelViewMatrix * vec4(aOther, 1.0);
     vec3 d = normalize(b.xyz - a.xyz + 1e-5);
     vec3 across = cross(d, normalize(-a.xyz));
     vec3 n = across / max(length(across), 0.0001);
     // Keep a minimum on-screen width so distant bolts don't alias to nothing.
-    float w = max(aWidth * uWidthMul, -a.z * 0.0018 * uWidthMul);
+    float pixel = (2.0 * max(-a.z, 0.01)) / (projectionMatrix[1][1] * uPixelHeight);
+    float w = max(aWidth, pixel * 0.51) * uWidthMul;
     a.xyz += n * aSide * w;
     gl_Position = projectionMatrix * a;
   }`;
@@ -52,10 +58,13 @@ const FS = /* glsl */`
   uniform vec3 uColor;
   uniform float uIntensity;
   uniform float uFalloff;
+  uniform float uTravel;
   varying float vSide;
   varying float vBright;
+  varying float vTravel;
   void main(){
-    float k = exp(-vSide * vSide * uFalloff);
+    float head = 1.0 - smoothstep(uTravel - 0.012, uTravel, vTravel);
+    float k = exp(-vSide * vSide * uFalloff) * (1.0 - smoothstep(0.72, 1.0, abs(vSide))) * head;
     gl_FragColor = vec4(uColor * k * vBright * uIntensity, 1.0);
   }`;
 
@@ -70,6 +79,9 @@ export class Lightning {
     this.volcanic = 0;        // 0..1 rate of plume discharges, set by Eruption
     this._volcT = 0;
     this._vent = new THREE.Vector3();
+    this.flash = 0;
+    this.flashSpan = new THREE.Vector3();
+    this._viewport = new THREE.Vector4();
 
     this._unsub = bus.on(EV.LIGHTNING, (e) => {
       if (e?.to) this.strike(e.from, e.to, { volcanic: !!e.volcanic });
@@ -91,6 +103,7 @@ export class Lightning {
       aSide: attr('aSide', 1),
       aWidth: attr('aWidth', 1),
       aBright: attr('aBright', 1),
+      aTravel: attr('aTravel', 1),
     };
     const idx = new Uint16Array(MAX_SEG * 6);
     for (let s = 0; s < MAX_SEG; s++) {
@@ -106,6 +119,8 @@ export class Lightning {
         uIntensity: { value: 0 },
         uWidthMul: { value: widthMul },
         uFalloff: { value: falloff },
+        uPixelHeight: { value: 640 },
+        uTravel: { value: 0 },
       },
       vertexShader: VS, fragmentShader: FS,
       // MAX, not additive: adjacent segment quads overlap at every joint, and
@@ -117,15 +132,19 @@ export class Lightning {
       side: THREE.DoubleSide,
       userData: { base: intensity },
     });
-    const core = new THREE.Mesh(geo, mk(1, 2.2, 9.0));
-    const corona = new THREE.Mesh(geo, mk(5, 1.6, 0.9));
+    const core = new THREE.Mesh(geo, mk(1, 1.8, 12.0));
+    const corona = new THREE.Mesh(geo, mk(4.1, 2.7, 0.80));
     for (const m of [core, corona]) {
       m.frustumCulled = false;
       m.visible = false;
       m.renderOrder = 9;
+      m.onBeforeRender = renderer => {
+        m.material.uniforms.uPixelHeight.value = Math.max(1, renderer.getCurrentViewport(this._viewport).w);
+      };
       this.group.add(m);
     }
-    return { geo, A, core, corona, age: 0, life: 0, returnAt: 0, power: 0, busy: false, center: new THREE.Vector3() };
+    return { geo, A, core, corona, age: 0, life: 0, leader: 0, returnAt: 0, power: 0, busy: false,
+      center: new THREE.Vector3(), span: new THREE.Vector3() };
   }
 
   /* ── bolt shape ───────────────────────────────────────────────────── */
@@ -136,10 +155,10 @@ export class Lightning {
    * midpoint heading roughly the way the parent was going, and are shorter,
    * thinner and dimmer.
    */
-  _grow(from, to, { width, bright, depth, out, branchChance }) {
+  _grow(from, to, { width, bright, depth, out, branchChance, flight = 0, reach = 1, twig = false }) {
     let pts = [from.clone(), to.clone()];
     const len = from.distanceTo(to);
-    let disp = len * 0.22;
+    let disp = len * 0.18;
     for (let d = 0; d < depth; d++) {
       const next = [pts[0]];
       for (let i = 0; i < pts.length - 1; i++) {
@@ -151,14 +170,16 @@ export class Lightning {
         next.push(m, b);
       }
       pts = next;
-      // Decay slower than ½ so the fine levels keep real zig-zag, not wobble.
-      disp *= 0.6;
+      disp *= 0.54;
     }
 
     for (let i = 0; i < pts.length - 1; i++) {
       // Taper toward the tip so branches end in a hair, not a stub.
       const t = i / (pts.length - 1);
-      out.push({ a: pts[i], b: pts[i + 1], w: width * (1 - t * 0.6), br: bright * (1 - t * 0.35) });
+      const end = (i + 1) / (pts.length - 1);
+      const taper = twig ? 0.90 : 0.47;
+      out.push({ a: pts[i], b: pts[i + 1], w: width * (1 - t * taper),
+        br: bright * (1 - t * (twig ? 0.82 : 0.31)), start: flight + t * reach, end: flight + end * reach });
     }
 
     if (depth >= 5) {
@@ -168,11 +189,12 @@ export class Lightning {
         const dir = pts[i + 1].clone().sub(pts[i - 1]).normalize();
         dir.x += (Math.random() - 0.5) * 1.4;
         dir.z += (Math.random() - 0.5) * 1.4;
-        dir.y = Math.min(dir.y, -0.15) - Math.random() * 0.3;
+        dir.y = dir.y * 0.70 + (Math.random() - 0.68) * 0.64;
         dir.normalize();
         const bl = len * (0.12 + Math.random() * 0.22) * (1 - i / pts.length);
         this._grow(a, a.clone().addScaledVector(dir, bl), {
           width: width * 0.45, bright: bright * 0.55, depth: depth - 2, out, branchChance: branchChance * 0.5,
+          flight: flight + i / (pts.length - 1) * reach, reach: reach * 0.21, twig: true,
         });
       }
     }
@@ -183,7 +205,7 @@ export class Lightning {
     const { A } = bolt;
     const n = Math.min(segs.length, MAX_SEG);
     for (let s = 0; s < n; s++) {
-      const { a, b, w, br } = segs[s];
+      const { a, b, w, br, start, end } = segs[s];
       for (let k = 0; k < 4; k++) {
         const v = s * 4 + k;
         const self = k < 2 ? a : b, other = k < 2 ? b : a;
@@ -194,6 +216,7 @@ export class Lightning {
         A.aSide.setX(v, side);
         A.aWidth.setX(v, w);
         A.aBright.setX(v, br);
+        A.aTravel.setX(v, k < 2 ? start : end);
       }
     }
     for (const k in A) A[k].needsUpdate = true;
@@ -206,19 +229,22 @@ export class Lightning {
   strike(from, to, { volcanic = false, ignite = !volcanic } = {}) {
     const bolt = this.pool.find((b) => !b.busy) ?? this.pool.reduce((a, b) => (a.age > b.age ? a : b));
     const segs = this._grow(from, to, {
-      width: volcanic ? 1.3 : 2.4, bright: 1, depth: volcanic ? 6 : 7, out: [],
-      branchChance: volcanic ? 0.26 : 0.075,
+      width: volcanic ? 0.68 : 1.34, bright: 1, depth: volcanic ? 6 : 7, out: [],
+      branchChance: volcanic ? 0.17 : 0.12,
     });
     this._writeBolt(bolt, segs);
     bolt.busy = true;
     bolt.age = 0;
-    bolt.life = volcanic ? 0.32 + Math.random() * 0.25 : 0.55 + Math.random() * 0.3;
-    bolt.returnAt = 0.065 + Math.random() * 0.07;
-    bolt.power = volcanic ? 0.42 : 1.0;
-    bolt.center.copy(from).lerp(to, 0.64);
-    const col = volcanic ? new THREE.Color(0.9, 0.72, 1.0) : new THREE.Color(0.72, 0.84, 1.0);
+    bolt.life = volcanic ? 0.30 + Math.random() * 0.14 : 0.44 + Math.random() * 0.15;
+    bolt.leader = 0.035 + Math.random() * 0.022;
+    bolt.returnAt = bolt.leader + 0.073 + Math.random() * 0.074;
+    bolt.power = volcanic ? 0.37 : 0.89;
+    bolt.center.copy(from).lerp(to, 0.5);
+    bolt.span.subVectors(to, from).multiplyScalar(0.5);
+    const col = volcanic ? new THREE.Color(0.79, 0.85, 1.0) : new THREE.Color(0.78, 0.88, 1.0);
     for (const m of [bolt.core, bolt.corona]) {
       m.material.uniforms.uColor.value.copy(col);
+      m.material.uniforms.uIntensity.value = 0;
       m.visible = true;
     }
 
@@ -252,15 +278,17 @@ export class Lightning {
     // Discharges live in the lower-middle of the column, where the ash is
     // densest, and mostly run sideways and down through it.
     const r = () => (Math.random() - 0.5);
-    const top = new THREE.Vector3(V.x + r() * 160, V.y + 140 + Math.random() * 260, V.z + r() * 160);
-    const toGround = Math.random() < 0.3;
+    const k = 176 + Math.random() * 460;
+    const drift = k * 0.10 + k * k * 0.00019, wind = G.uWindDir.value;
+    const top = new THREE.Vector3(V.x + wind.x * drift + r() * 140, V.y + k, V.z + wind.y * drift + r() * 140);
+    const toGround = Math.random() < 0.20;
     let end;
     if (toGround) {
       const a = Math.random() * Math.PI * 2, d = WORLD.volcano.craterR * (1 + Math.random() * 2.5);
       const x = V.x + Math.cos(a) * d, z = V.z + Math.sin(a) * d;
       end = new THREE.Vector3(x, height(x, z), z);
     } else {
-      end = top.clone().add(new THREE.Vector3(r() * 260, -60 - Math.random() * 140, r() * 260));
+      end = top.clone().add(new THREE.Vector3(r() * 330, -50 - Math.random() * 128, r() * 330));
     }
     this.strike(top, end, { volcanic: true });
   }
@@ -291,19 +319,23 @@ export class Lightning {
       }
       // Return strokes use the same channel and light envelope on the bolt,
       // nearby surfaces and suspended ash. The cooling afterglow is much dimmer.
-      const first = Math.exp(-b.age / 0.040);
+      const since = b.age - b.leader;
+      const first = since < 0 ? 0 : Math.exp(-since / 0.037);
       const elapsed = b.age - b.returnAt;
-      const second = elapsed < 0 ? 0 : 0.64 * Math.exp(-elapsed / 0.060);
-      const env = Math.min(1, first + second + 0.12 * (1 - t) ** 2);
+      const second = elapsed < 0 ? 0 : 0.53 * Math.exp(-elapsed / 0.039);
+      const env = Math.min(1, first + second);
+      const residual = since < 0 ? 0.085 : 0.066 * (1 - t) ** 2;
       if (env * b.power > strongest) {
         strongest = env * b.power;
         source = b;
       }
       for (const m of [b.core, b.corona]) {
-        m.material.uniforms.uIntensity.value = m.material.userData.base * env;
+        m.material.uniforms.uTravel.value = since < 0 ? b.age / b.leader : 1.32;
+        m.material.uniforms.uIntensity.value = m.material.userData.base * (env + residual);
       }
     }
     this.flash = strongest;
+    if (source) this.flashSpan.copy(source.span);
     if (this.strikeLight) {
       if (source) this.strikeLight.position.copy(source.center);
       this.strikeLight.intensity = strongest * 12500;

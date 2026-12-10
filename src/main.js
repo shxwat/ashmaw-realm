@@ -9,11 +9,40 @@
 const bootEl    = document.getElementById('boot');
 const fillEl    = document.getElementById('bootFill');
 const statusEl  = document.getElementById('bootStatus');
-const enterEl   = document.getElementById('bootEnter');
+const retryEl   = document.getElementById('bootRetry');
+const previewUrl = new URL(location.href);
+const compatibility = previewUrl.searchParams.has('compat');
+let bootPhase = 'Loading engine';
+
+retryEl.addEventListener('click', () => location.reload());
+
+const showBootError = (message, error) => {
+  statusEl.replaceChildren();
+  const title = document.createElement('span');
+  title.textContent = 'Could not load Ashmaw';
+  const detail = document.createElement('span');
+  detail.className = 'boot__error';
+  detail.textContent = message;
+  statusEl.append(title, detail);
+  if (error?.stack) {
+    const report = document.createElement('details');
+    report.className = 'boot__diagnostics';
+    const summary = document.createElement('summary');
+    summary.textContent = 'Startup details';
+    const trace = document.createElement('pre');
+    trace.textContent = error.stack;
+    report.append(summary, trace);
+    statusEl.append(report);
+  }
+  retryEl.hidden = false;
+};
 
 const setProgress = (t, label) => {
   fillEl.style.width = `${Math.round(Math.min(1, t) * 100)}%`;
-  if (label) statusEl.textContent = label;
+  if (label && label !== bootPhase) {
+    bootPhase = label;
+    statusEl.textContent = label;
+  }
 };
 
 async function boot() {
@@ -22,40 +51,50 @@ async function boot() {
   // ── capability gate ────────────────────────────────────────────────
   const canvas = document.getElementById('stage');
   const context = canvas.getContext('webgl2', {
-    alpha: false, antialias: false, depth: true, stencil: false, powerPreference: 'high-performance',
+    alpha: false, antialias: false, depth: true, stencil: false, powerPreference: compatibility ? 'default' : 'high-performance',
   });
   if (!context) {
-    statusEl.innerHTML = 'This realm needs WebGL 2.<br>Try a recent Chrome, Edge, Firefox or Safari.';
+    showBootError('WebGL 2 is unavailable in this browser.');
     return;
   }
 
   try {
     setProgress(0.1, 'Loading engine…');
-    const { App } = await import('./core/App.js');
+    const { App } = await import('./core/App.js?v=real3');
 
     const app = new App({
-      canvas, context,
+      canvas, context, compatibility,
       onProgress: setProgress,
     });
 
     await app.build();
 
-    setProgress(1, 'The wyrm stirs');
-    enterEl.hidden = false;
-    window.ASHMAW = app; // handy console handle
-
-    const enter = () => {
-      enterEl.removeEventListener('click', enter);
-      bootEl.classList.add('is-gone');
+    const reveal = () => {
+      bootEl.remove();
       document.getElementById('hud').hidden = false;
-      app.start();
-      app.sound?.start();      // audio may only start inside a user gesture
-      setTimeout(() => bootEl.remove(), 1600);
     };
-    enterEl.addEventListener('click', enter);
+    window.ASHMAW = app; // handy console handle
+    app.start();
+    if (document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      reveal();
+    } else {
+      bootEl.classList.add('is-revealing');
+      const curtain = bootEl.querySelector('.boot__curtain--upper');
+      const fallback = setTimeout(reveal, 1350);
+      curtain.addEventListener('animationend', () => {
+        clearTimeout(fallback);
+        reveal();
+      }, { once: true });
+    }
   } catch (err) {
     console.error(err);
-    statusEl.innerHTML = `Failed to raise the realm.<br><span style="letter-spacing:0;text-transform:none">${err.message}</span>`;
+    if (!compatibility && /^(Preparing the opening|Rendering the opening|Mounting the lens)$/.test(bootPhase)) {
+      statusEl.textContent = 'Retrying with compatibility graphics…';
+      previewUrl.searchParams.set('compat', '1');
+      location.replace(previewUrl.href);
+      return;
+    }
+    showBootError(`${bootPhase} · ${err.message}`, err);
   }
 }
 

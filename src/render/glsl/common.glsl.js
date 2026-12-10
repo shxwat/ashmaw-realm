@@ -23,17 +23,22 @@ uniform mat4  uViewProj;
 uniform vec3  uSunDir;        // towards the sun
 uniform vec3  uSunCol;        // direct irradiance / pi at sea level
 uniform vec3  uSunColHigh;    // the same, 2.5 km up (still lit after the ground is in shadow)
+uniform vec3  uMoonDir;
+uniform vec3  uMoonCol;
 uniform float uNight;         // 0 day … 1 full night
+uniform float uAsh;
 uniform float uMaxH;          // highest baked terrain point
 
 uniform vec3  uVent;          // crater floor, world space
 uniform float uLavaPower;     // incandescence multiplier
 uniform float uErupt;         // 0 fuming … 1 paroxysm
 uniform vec4  uFlash;         // xyz position, w intensity — lightning inside the column
+uniform vec3  uFlashSpan;     // half of the active discharge from source to tip
 uniform vec4  uFire;          // xyz the dragon's fire, w intensity
 uniform vec3  uFireDir;
 uniform float uFireLen;
 uniform vec3  uWind;          // xz direction, y speed
+uniform float uWindTravel;
 
 const float EXT = 1280.0;
 const float SEA = 2.5;
@@ -82,6 +87,33 @@ float fbm(vec2 p) {
  * already steep, so detail collects on ridges and valley floors stay smooth —
  * the difference between "noise" and something that looks weathered.
  */
+/**
+ * Gradient noise with analytic derivatives (quintic), after Quilez. Value
+ * noise is flat at every lattice point, and in a lighting normal those flat
+ * spots line up into a visible diamond grid across every hillside; gradient
+ * noise has a slope at the nodes, so its lattice does not show.
+ */
+vec2 grad2(vec2 p) {
+  // Unnormalised random gradients: no trig, and the lattice still hides.
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.xx + p3.yz) * p3.zy) * 2.0 - 1.0;
+}
+vec3 gnoised(vec2 x) {
+  vec2 i = floor(x), f = fract(x);
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+  vec2 ga = grad2(i), gb = grad2(i + vec2(1.0, 0.0));
+  vec2 gc = grad2(i + vec2(0.0, 1.0)), gd = grad2(i + vec2(1.0, 1.0));
+  float va = dot(ga, f), vb = dot(gb, f - vec2(1.0, 0.0));
+  float vc = dot(gc, f - vec2(0.0, 1.0)), vd = dot(gd, f - vec2(1.0, 1.0));
+  float v = va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * (va - vb - vc + vd);
+  vec2 d = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
+         + du * (u.yx * (va - vb - vc + vd) + vec2(vb, vc) - va);
+  // Remap to the 0..1 range value noise had, so callers keep their offsets.
+  return vec3(0.5 + 0.5 * v * 1.4, d * 0.7);
+}
+
 float erode(vec2 p, int oct, float frac) {
   float a = 0.0, b = 1.0;
   vec2 d = vec2(0.0);
@@ -94,6 +126,31 @@ float erode(vec2 p, int oct, float frac) {
     p = M2 * p * 2.0;
   }
   return a;
+}
+
+/**
+ * The same erosion field with its analytic gradient (x: value, yz: d/dp).
+ * Built on gradient noise, whose lattice does not print a diamond grid into
+ * the lighting, and evaluated once per pixel instead of three times for
+ * finite differences, which is what pays for the better noise.
+ */
+vec3 erodeD(vec2 p, int oct, float frac) {
+  float a = 0.0, b = 1.0;
+  vec2 d = vec2(0.0), g = vec2(0.0);
+  mat2 J = mat2(1.0);
+  for (int i = 0; i < oct; i++) {
+    vec3 n = gnoised(p);
+    vec2 dn = transpose(J) * n.yz;          // derivative w.r.t. the input p
+    d += n.yz;
+    float w = (i == oct - 1) ? frac : 1.0;
+    float damp = 1.0 / (1.0 + dot(d, d));
+    a += w * b * n.x * damp;
+    g += w * b * dn * damp;
+    b *= 0.5;
+    p = M2 * p * 2.0;
+    J = M2 * J * 2.0;
+  }
+  return vec3(a, g);
 }
 
 /* ── baked field ─────────────────────────────────────────────────────── */
@@ -143,6 +200,13 @@ vec3 skyAmbient(vec3 n) {
 }
 
 vec3 sunAt(float y) { return mix(uSunCol, uSunColHigh, clamp(y / 2500.0, 0.0, 1.0)); }
+vec3 keyDirection() { return uSunDir.y > -0.026 ? uSunDir : uMoonDir; }
+vec3 keyColor(float y) { return uSunDir.y > -0.026 ? sunAt(y) : uMoonCol; }
+vec3 towardFlash(vec3 p) {
+  vec3 d = uFlash.xyz - p;
+  float along = dot(-d, uFlashSpan) / max(dot(uFlashSpan, uFlashSpan), 0.001);
+  return d + uFlashSpan * clamp(along, -0.91, 0.91);
+}
 
 /** Incandescent rock: deep red → orange → yellow-white. */
 vec3 blackbody(float T) {

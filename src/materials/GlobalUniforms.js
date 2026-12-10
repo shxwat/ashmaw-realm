@@ -15,6 +15,7 @@ export const G = {
   // wind
   uWindDir:      { value: new THREE.Vector2(0.82, 0.57) },
   uWindStrength: { value: 0.85 },
+  uWindTravel:   { value: 0 },
   uGustPhase:    { value: 0 },
 
   // mood — driven by WeatherSystem, read by lava/fire/sky/foliage

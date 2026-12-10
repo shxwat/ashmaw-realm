@@ -286,6 +286,8 @@ export class MaterialLibrary {
     };
 
     set('stone',   T.stone,   1, { color: 0xb9b0a3, metalness: 0.0, roughness: 0.86, normalScale: new THREE.Vector2(0.37, 0.37), ambient: { microNormal: 0.095, microScale: 0.115, grimeAmount: 0.32 } });
+    set('sandstone', T.sandstone ?? T.stone, 1, { color: 0xad9e8c, roughness: 0.93,
+      normalScale: new THREE.Vector2(0.43, 0.43), ambient: { microNormal: 0.045, grimeAmount: 0.38 } });
     set('stoneDark', T.stone, 1, { color: 0x7f7b80, metalness: 0.0, roughness: 0.90, normalScale: new THREE.Vector2(0.36, 0.36), ambient: { microNormal: 0.09, microScale: 0.105, grimeAmount: 0.36 } });
     set('rock',    T.rock,    4, { color: 0x8f8982, metalness: 0.03, roughness: 0.82, normalScale: new THREE.Vector2(0.85, 0.85), ambient: { microNormal: 0.34, microScale: 0.15, grimeAmount: 0.34 } });
     set('basalt',  T.rock,    2, { color: 0x5f5960, metalness: 0.06, roughness: 0.78, normalScale: new THREE.Vector2(0.85, 0.85), ambient: { microNormal: 0.38, microScale: 0.14, grimeAmount: 0.28 } });
@@ -339,7 +341,7 @@ export class MaterialLibrary {
       map: clone(T.bark.map, 1),
       normalMap: clone(T.bark.normalMap, 1),
       roughnessMap: clone(T.bark.roughnessMap, 1),
-      color: 0xa8815a,
+      color: 0x78685b,
     });
     injectAmbient(trunk);
     injectWind(trunk, { flexExpr: 'aFlex', freq: 0.7, amp: 0.55 });
