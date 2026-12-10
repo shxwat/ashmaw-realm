@@ -1,0 +1,189 @@
+/**
+ * GLSL for effects/CinematicPass.js.
+ */
+import { NOISE_GLSL } from '../lib/noise.glsl.js';
+
+export const CINEMATIC_VERT = /* glsl */`
+    varying vec2 vUv;
+    void main(){
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`;
+
+export const CINEMATIC_FRAG = /* glsl */`
+    precision highp float;
+    varying vec2 vUv;
+
+    uniform sampler2D tDiffuse;
+    uniform sampler2D tDirt;
+    uniform highp sampler2D tSceneDepth;
+    uniform float uTime;
+    uniform vec2  uResolution;
+
+    uniform vec2  uSunScreen;
+    uniform float uSunRadius;
+    uniform float uSunVisible;
+    uniform float uGodRays;
+    uniform float uGodDecay;
+
+    uniform vec2  uMotion;
+    uniform float uMotionAmount;
+
+    uniform float uChroma;
+    uniform float uDirt;
+    uniform float uVignette;
+    uniform float uGrain;
+    uniform float uExposure;
+    uniform float uContrast;
+    uniform float uSaturation;
+    uniform vec3  uLift;
+    uniform vec3  uGain;
+    uniform vec3  uShadowTint;
+    uniform vec3  uHighlightTint;
+    uniform float uHalation;
+
+    ${NOISE_GLSL}
+
+    float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+    float skyVisibility(vec2 uv) {
+      if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 0.0;
+      return step(0.9999996, texture2D(tSceneDepth, uv).r);
+    }
+
+    void main(){
+      vec2 uv = vUv;
+      float aspect = uResolution.x / max(uResolution.y, 1.0);
+
+      // ── chromatic aberration + motion blur, in one gather ──────────
+      vec2 fromCenter = uv - 0.5;
+      float rad = length(fromCenter);
+      vec2 caOff = fromCenter * rad * 0.0055 * uChroma;
+
+      vec2 mb = uMotion * uMotionAmount * 0.09;
+      float mbLen = min(length(mb), 0.035);
+      if (mbLen > 0.0) mb = normalize(mb) * mbLen;
+
+      vec3 col;
+      if (uMotionAmount < 0.001 && uChroma < 0.001) {
+        col = texture2D(tDiffuse, uv).rgb;
+      } else {
+      col = vec3(0.0);
+      const int TAPS = 5;
+      float wsum = 0.0;
+      for (int i = 0; i < TAPS; i++) {
+        float f = (float(i) / float(TAPS - 1)) - 0.5;         // -0.5..0.5
+        float w = 1.0 - abs(f) * 0.6;
+        vec2 base = uv + mb * f;
+        col.r += texture2D(tDiffuse, base + caOff).r * w;
+        col.g += texture2D(tDiffuse, base).g * w;
+        col.b += texture2D(tDiffuse, base - caOff).b * w;
+        wsum += w;
+      }
+      col /= wsum;
+      }
+
+      // Sample the projected solar disc in the depth buffer. A roof or ridge
+      // can block it even when the bright sky beside it is still on screen.
+      float visible = 0.0;
+      if (uSunVisible > 0.001 && (uGodRays > 0.001 || uDirt > 0.001)) {
+        vec2 dx = vec2(uSunRadius / aspect, 0.0), dy = vec2(0.0, uSunRadius);
+        visible = (skyVisibility(uSunScreen) * 0.40
+          + (skyVisibility(uSunScreen - dx) + skyVisibility(uSunScreen + dx)
+           + skyVisibility(uSunScreen - dy) + skyVisibility(uSunScreen + dy)) * 0.15) * uSunVisible;
+      }
+      if (uGodRays > 0.001 && visible > 0.001) {
+        vec2 dir = (uSunScreen - uv);
+        float dist = length(dir * vec2(aspect, 1.0));
+        vec3 acc = vec3(0.0);
+        float w = 1.0;
+        float wTot = 0.0;
+        // The lens scatter is local. Limit its energy even when a sample
+        // lands inside the disc or on a bright emission.
+        if (dist < 0.47) {
+          vec2 p = uv;
+          for (int i = 0; i < 10; i++) {
+            p += dir * 0.10;
+            vec3 s = texture2D(tDiffuse, p).rgb;
+            float l = luma(s);
+            float power = min(max(l - 0.85, 0.0), 0.64);
+            acc += s * (power / max(l, 0.01)) * skyVisibility(p) * w;
+            wTot += w;
+            w *= uGodDecay;
+          }
+          float falloff = (1.0 - smoothstep(0.08, 0.47, dist)) * exp(-dist * dist * 13.0);
+          col += acc * (uGodRays * visible * falloff / wTot);
+        }
+      }
+
+      // ── lens dirt, energised by the frame's brightness ─────────────
+      if (uDirt > 0.001) {
+        vec3 grime = texture2D(tDirt, uv * vec2(1.0, 1.0)).rgb;
+        float bright = smoothstep(0.55, 1.9, luma(col));
+        // Extra kick near the sun.
+        float sunProx = 1.0 - smoothstep(0.02, 0.27, length((uv - uSunScreen) * vec2(aspect, 1.0)));
+        col += grime * uDirt * (bright * 0.31 + sunProx * visible * 0.21);
+      }
+
+      // ── grade ──────────────────────────────────────────────────────
+      //
+      // Everything here runs on *linear HDR* — OutputPass does the ACES
+      // tonemap + sRGB encode afterwards. That matters enormously for the
+      // order of operations below, and getting it wrong is what used to make
+      // the whole realm look like it was shot through milk:
+      //
+      //  · the old lift was "col += uLift * (1 - col) * 0.85" with uLift
+      //    around 0.14 *linear*. A linear 0.119 floor on pure black survives
+      //    ACES and comes out at roughly 38% grey in the final image, so the
+      //    scene had no blacks anywhere — every shadow, every silhouette, the
+      //    night sky, all sitting on a grey plateau.
+      //  · the old contrast was "(col - 0.18) * c + 0.18", which on HDR values
+      //    (a lava vein at 12.0) multiplies the *distance from grey*, blowing
+      //    highlights further out while pushing darks negative.
+      //
+      // Both are now done the way a film pipeline does them: contrast as a
+      // gain around middle grey in log2 space (exposure-invariant, never
+      // clips, never goes negative), and the shadow floor as a *toe* that
+      // only touches the bottom stop or so instead of the whole frame.
+      col *= uExposure;
+      col = max(col, 0.0);
+
+      // Split tone: rich shadows, warm highlights.
+      float l = luma(col);
+      float shadowLuma = max(luma(uShadowTint), 0.05);
+      vec3 normShadowTint = uShadowTint / shadowLuma;
+      vec3 tint = mix(normShadowTint, uHighlightTint, smoothstep(0.0, 0.75, l));
+      col *= mix(vec3(1.0), tint, 0.24);
+
+      col *= uGain;
+
+      // Contrast as a log-space gain about middle grey (0.18).
+      vec3 logc = log2(max(col, 1e-5) / 0.18) * uContrast;
+      col = exp2(logc) * 0.18;
+
+      // Filmic toe: a *small* coloured floor under the darkest values only, so
+      // shadows read as deep-but-not-dead rather than as flat grey. exp(-l*30)
+      // is ~1 at black and already ~0.05 by the time luma reaches 0.1.
+      col += uLift * 0.09 * exp(-luma(col) * 30.0);
+
+      // Saturation.
+      l = luma(col);
+      col = mix(vec3(l), col, uSaturation);
+
+      // ── vignette ───────────────────────────────────────────────────
+      // Real glass falls off much harder than the old 0.28-scaled curve with
+      // its 0.65 floor, which was doing almost nothing at the presets' typical
+      // uVignette of ~0.2.
+      vec2 vq = (uv - 0.5) * vec2(1.0, 1.0);
+      float vig = 1.0 - uVignette * 0.85 * pow(length(vq) * 1.32, 2.4);
+      col *= clamp(vig, 0.12, 1.0);
+
+      // ── grain ──────────────────────────────────────────────────────
+      if (uGrain > 0.001) {
+        float g = hash12(uv * uResolution + fract(uTime) * 1000.0) - 0.5;
+        float weight = mix(0.5, 0.2, smoothstep(0.0, 0.8, luma(col)));
+        col += g * 0.035 * uGrain * weight;
+      }
+
+      gl_FragColor = vec4(max(col, 0.0), 1.0);
+    }`;

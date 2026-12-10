@@ -23,50 +23,12 @@ import * as THREE from 'three';
 import { bus, EV } from '../core/EventBus.js';
 import { height, canPlant, WORLD } from '../world/Heightfield.js';
 import { G } from '../materials/GlobalUniforms.js';
+import { BOLT_VERT, BOLT_FRAG } from '../shaders/fx/lightning.glsl.js';
 
 const MAX_SEG = 520;
 const POOL = 6;
 
-const VS = /* glsl */`
-  attribute vec3 aOther;
-  attribute float aSide;
-  attribute float aWidth;
-  attribute float aBright;
-  attribute float aTravel;
-  uniform float uWidthMul;
-  uniform float uPixelHeight;
-  varying float vSide;
-  varying float vBright;
-  varying float vTravel;
-  void main(){
-    vSide = aSide;
-    vBright = aBright;
-    vTravel = aTravel;
-    vec4 a = modelViewMatrix * vec4(position, 1.0);
-    vec4 b = modelViewMatrix * vec4(aOther, 1.0);
-    vec3 d = normalize(b.xyz - a.xyz + 1e-5);
-    vec3 across = cross(d, normalize(-a.xyz));
-    vec3 n = across / max(length(across), 0.0001);
-    // Keep a minimum on-screen width so distant bolts don't alias to nothing.
-    float pixel = (2.0 * max(-a.z, 0.01)) / (projectionMatrix[1][1] * uPixelHeight);
-    float w = max(aWidth, pixel * 0.51) * uWidthMul;
-    a.xyz += n * aSide * w;
-    gl_Position = projectionMatrix * a;
-  }`;
 
-const FS = /* glsl */`
-  uniform vec3 uColor;
-  uniform float uIntensity;
-  uniform float uFalloff;
-  uniform float uTravel;
-  varying float vSide;
-  varying float vBright;
-  varying float vTravel;
-  void main(){
-    float head = 1.0 - smoothstep(uTravel - 0.012, uTravel, vTravel);
-    float k = exp(-vSide * vSide * uFalloff) * (1.0 - smoothstep(0.72, 1.0, abs(vSide))) * head;
-    gl_FragColor = vec4(uColor * k * vBright * uIntensity, 1.0);
-  }`;
 
 export class Lightning {
   constructor({ lights } = {}) {
@@ -122,7 +84,7 @@ export class Lightning {
         uPixelHeight: { value: 640 },
         uTravel: { value: 0 },
       },
-      vertexShader: VS, fragmentShader: FS,
+      vertexShader: BOLT_VERT, fragmentShader: BOLT_FRAG,
       // MAX, not additive: adjacent segment quads overlap at every joint, and
       // additive blending doubled the brightness there — the bolt rendered as
       // a ladder of bright rungs. Max blending makes the overlap invisible.

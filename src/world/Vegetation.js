@@ -18,6 +18,7 @@ import { scatterPoints, TAU, clamp, smoothstep } from '../utils/MathX.js';
 import { G } from '../materials/GlobalUniforms.js';
 import { injectWind } from '../materials/MaterialLibrary.js';
 import { height, canPlant, isOnWater, lavaProximity, WORLD, VILLAGE_LANES, normalAt } from './Heightfield.js';
+import { FOLIAGE_FRAG_COMMON, FOLIAGE_EMISSIVE, GRASS_PROJECT_VERTEX } from '../shaders/world/vegetation.glsl.js';
 
 /* ── geometry factories ───────────────────────────────────────────────── */
 
@@ -255,18 +256,8 @@ export class Forest {
         shader.uniforms.uFoliageSunDir = G.uSunDir;
         shader.uniforms.uFoliageSunColor = G.uSunColor;
         shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', `#include <common>
-            uniform vec3 uFoliageSunDir;
-            uniform vec3 uFoliageSunColor;
-          `)
-          .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-            vec3 incoming = normalize(mat3(viewMatrix) * uFoliageSunDir);
-            float transmitted = pow(max(0.0, dot(normalize(vViewPosition), -incoming)), 3.0);
-            float daylight = smoothstep(0.0, 0.75, length(uFoliageSunColor));
-            totalEmissiveRadiance += diffuseColor.rgb * daylight * vec3(0.14, 0.18, 0.13);
-            totalEmissiveRadiance += diffuseColor.rgb * uFoliageSunColor
-              * vec3(0.67, 0.88, 0.31) * transmitted * 0.25;
-          `).replace('#include <normal_fragment_begin>',
+          .replace('#include <common>', FOLIAGE_FRAG_COMMON)
+          .replace('#include <emissivemap_fragment>', FOLIAGE_EMISSIVE).replace('#include <normal_fragment_begin>',
           '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\nnormal *= faceDirection;\n#endif');
       };
       leafMat.userData.crownNormals = true;
@@ -504,11 +495,7 @@ export class Grass {
     const withWind = this.mat.onBeforeCompile;
     this.mat.onBeforeCompile = (shader, renderer) => {
       withWind(shader, renderer);
-      shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `
-        float fade = 1.0 - smoothstep(46.0, 87.0, length(cameraPosition - instanceMatrix[3].xyz));
-        transformed *= fade;
-        #include <project_vertex>
-      `);
+      shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', GRASS_PROJECT_VERTEX);
     };
     this.mat.customProgramCacheKey = () => 'grass_tuft';
     const zones = [WORLD.village, WORLD.temple, WORLD.pool];
